@@ -4418,14 +4418,16 @@ var G = window.G = window.G || {};
     var BIG = 'font:700 26px ' + FONT + ';color:#1a0a3d;background:#ffd428;border:0;border-radius:12px;min-width:56px;min-height:52px;cursor:pointer;touch-action:manipulation;padding:0';
     var msg = el('div', 'font:16px ' + FONT + ';opacity:.8;padding:10px 0', 'Towns are not loaded yet.', host);
     var body = el('div', '', null, host);
-    var top = el('div', 'display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:12px', null, body);
-    var cv = el('canvas', 'position:static;left:auto;top:auto;display:block;height:auto;width:min(100%,300px);aspect-ratio:2/1;border-radius:12px;background:linear-gradient(#0a0630,#1d0f55);border:1px solid rgba(180,140,255,0.35);flex:0 0 auto;margin:0 auto', null, top);
+    // preview + buttons + layout toggle stay pinned at the top while the option grid scrolls underneath
+    var stick = el('div', 'position:sticky;top:-20px;z-index:5;background:#1a0b52;padding:24px 0 8px;margin-top:-20px;margin:0 0 8px;border-bottom:1px solid rgba(180,140,255,0.3);box-shadow:0 8px 12px -8px rgba(0,0,0,0.6)', null, body);
+    var top = el('div', 'display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:8px', null, stick);
+    var cv = el('canvas', 'position:static;left:auto;top:auto;display:block;height:auto;width:min(100%,250px);aspect-ratio:2/1;border-radius:12px;background:linear-gradient(#0a0630,#1d0f55);border:1px solid rgba(180,140,255,0.35);flex:0 0 auto;margin:0 auto', null, top);
     cv.width = 400; cv.height = 200;
     var btns = el('div', 'display:flex;gap:10px;flex-wrap:wrap;flex:1 1 150px;justify-content:center', null, top);
     var rnd = el('button', BTN, 'Randomize', btns); rnd.type = 'button';
     var rst = el('button', BTN.replace('#ffd428', 'rgba(255,255,255,0.85)'), 'Reset (auto)', btns); rst.type = 'button';
     // layout toggle
-    var segRow = el('div', 'display:flex;align-items:center;gap:10px;margin:0 0 10px', null, body);
+    var segRow = el('div', 'display:flex;align-items:center;gap:10px;margin:0', null, stick);
     el('div', 'font:600 16px ' + FONT + ';opacity:.85;flex:0 0 auto', 'Layout', segRow);
     var segBox = el('div', 'display:flex;border-radius:12px;overflow:hidden;border:2px solid rgba(180,140,255,0.4)', null, segRow);
     var seg = [['arrows', 'Arrows'], ['pictures', 'Pictures']].map(function (u) {
