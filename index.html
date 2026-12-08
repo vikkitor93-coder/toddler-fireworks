@@ -2588,7 +2588,7 @@ var G = window.G = window.G || {};
   // Every shell/targets/fireworks hook is guarded, so a failure here can never break free play.
 
   var LS_KEY = 'tf_arcade';
-  var BASE_CLIP = 10, BASE_RELOAD = 2.0, BASE_WINDOW = 2.0, BASE_CAP = 10;
+  var BASE_CLIP = 10, BASE_RELOAD = 2.0, BASE_WINDOW = 4.0, BASE_CAP = 10;
   var BODY = 0.35;                       // fraction of a target's size that counts as its body radius in arcade
   var MAX_NUM = 999999999;
 
@@ -2629,8 +2629,9 @@ var G = window.G = window.G || {};
   UPGRADES.forEach(function (u) { BY_ID[u.id] = u; });
 
   function reloadFor(l) { return Math.max(0.8, BASE_RELOAD - 0.24 * l); }
-  function windowFor(l) { return BASE_WINDOW + 0.4 * l; }
-  function capFor(l) { return BASE_CAP + 2 * l; }
+  function windowFor(l) { return BASE_WINDOW + 0.5 * l; }
+  var CAPS = [10, 20, 30, 45, 70, 99];
+  function capFor(l) { return CAPS[Math.max(0, Math.min(CAPS.length - 1, l | 0))]; }
 
   // ---------------------------------------------------------------------------------
   // state
@@ -2881,23 +2882,28 @@ var G = window.G = window.G || {};
     var probe = G.targets.hitAt(bx, by, R, { dry: true, body: BODY });
     if (probe && probe.n > 0) {
       var now = Date.now();
-      if (!vol.scored) {
-        vol.scored = true; lastScoreAt = now;
-        combo = (combo > 0 && now <= comboEnd) ? Math.min(capFor(lv.cap), combo + 1) : 1;
-        comboEnd = now + windowFor(lv.combo) * 1000;
-        clearTimeout(comboTimer);
-        comboTimer = setTimeout(function () { comboTimer = 0; resetCombo(); }, windowFor(lv.combo) * 1000 + 30);
-        vol.x = combo;
-        showCombo();
-      } else {
-        comboEnd = Math.max(comboEnd, now + windowFor(lv.combo) * 1000); lastScoreAt = now;
-      }
+      // every target hit in the burst adds 1 to the chain, so big bursts ramp it up into the tens
+      var gain = Math.max(1, probe.n | 0);
+      vol.scored = true; lastScoreAt = now;
+      combo = Math.min(capFor(lv.cap), ((combo > 0 && now <= comboEnd) ? combo : 0) + gain);
+      comboEnd = now + windowFor(lv.combo) * 1000;
+      clearTimeout(comboTimer);
+      comboTimer = setTimeout(function () { comboTimer = 0; resetCombo(); }, windowFor(lv.combo) * 1000 + 30);
+      vol.x = combo;
+      showCombo();
       var res = G.targets.hitAt(bx, by, R, { body: BODY, mult: vol.x * bonusMul(), combo: vol.x });
       if (res && res.pts) addPoints(res.pts);
     }
     settle(vol);
   }
-  function settle(vol) { if (vol.left <= 0 && !vol.scored && mode === 'arcade' && !(lastScoreAt >= (vol.t0 || 0))) resetCombo(); }
+  // a miss is forgiving: it halves the chain instead of wiping it (only running out of time wipes it)
+  function softMiss() {
+    if (!combo) return;
+    combo = combo >> 1;
+    if (combo < 1) { resetCombo(); return; }
+    showCombo();
+  }
+  function settle(vol) { if (vol.left <= 0 && !vol.scored && mode === 'arcade' && !(lastScoreAt >= (vol.t0 || 0))) softMiss(); }
 
   // ---------------------------------------------------------------------------------
   // firing
