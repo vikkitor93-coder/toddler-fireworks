@@ -2622,6 +2622,12 @@ var G = window.G = window.G || {};
       info: function (l) { return 'max x' + capFor(l); } },
     { id: 'multi', name: 'Multi-shot', desc: 'Every few shots fire extra rockets', icon: '🎆', max: 5, cost: tbl([120, 260, 500, 900, 1500]),
       info: function (l) { return l ? 'every ' + MULTI[l][0] + ' shots: ' + MULTI[l][1] + ' rockets' : 'off'; } },
+    { id: 'extra', name: 'Extra missile', desc: 'A chance to fire an extra missile with every shot', icon: '🚀', max: 10,
+      cost: tbl([70, 120, 190, 290, 420, 600, 850, 1200, 1650, 2300]),
+      info: function (l) { return l ? (l * 10) + '% chance' + (l >= 10 ? ' (always)' : '') : 'off'; } },
+    { id: 'ricochet', name: 'Ricochet', desc: 'When a missile pops a target, a homing missile may chase the next one, and so on', icon: '🎯', max: 10,
+      cost: tbl([100, 170, 270, 410, 600, 850, 1200, 1700, 2400, 3300]),
+      info: function (l) { return l ? (l * 5) + '% chain chance' : 'off'; } },
     { id: 'bonus', name: 'Bonus points', desc: 'Extra points on every hit', icon: '💰', max: 8, cost: tbl([60, 120, 220, 380, 600, 900, 1300, 1800]),
       info: function (l) { return '+' + (10 * l) + '%'; } }
   ];
@@ -2893,8 +2899,31 @@ var G = window.G = window.G || {};
       showCombo();
       var res = G.targets.hitAt(bx, by, R, { body: BODY, mult: vol.x * bonusMul(), combo: vol.x });
       if (res && res.pts) addPoints(res.pts);
+      // ricochet: this pop may send a homing missile after the next target, which may do it again
+      try {
+        var rc = lv.ricochet * 0.05;
+        if (rc > 0 && (vol.depth | 0) < 14 && Math.random() < rc) spawnRicochet(bx, by, (vol.depth | 0) + 1);
+      } catch (e) { }
     }
     settle(vol);
+  }
+  function spawnRicochet(bx, by, depth) {
+    if (mode !== 'arcade' || !G.targets || !G.targets.positions || !G.fx || !G.fx.launch) return;
+    var list = G.targets.positions() || [], best = null, bd = 1e12, i;
+    for (i = 0; i < list.length; i++) {
+      var t = list[i]; if (t.state !== 'alive' && t.state !== 'in') continue;
+      var d = (t.x - bx) * (t.x - bx) + (t.y - by) * (t.y - by);
+      if (d > 36 && d < bd) { bd = d; best = t; }       // not the one just popped
+    }
+    if (!best) return;
+    var hue = (Math.random() < 0.5) ? 50 : rnd(0, 360), vol = { left: 1, scored: false, x: 1, t0: Date.now(), depth: depth, free: true };
+    setTimeout(function () {
+      if (mode !== 'arcade') return;
+      try {
+        G.fx.launch({ x: bx, y0: by, tx: best.x, ty: best.y, hue: hue, kind: pickKind(), sizeMul: sizeMul(),
+          onBurst: function (x, y, k) { try { onBurst(x, y, k, vol); } catch (e) { } } });
+      } catch (e) { }
+    }, 160);
   }
   // a miss is forgiving: it halves the chain instead of wiping it (only running out of time wipes it)
   function softMiss() {
@@ -2903,7 +2932,7 @@ var G = window.G = window.G || {};
     if (combo < 1) { resetCombo(); return; }
     showCombo();
   }
-  function settle(vol) { if (vol.left <= 0 && !vol.scored && mode === 'arcade' && !(lastScoreAt >= (vol.t0 || 0))) softMiss(); }
+  function settle(vol) { if (vol.left <= 0 && !vol.scored && mode === 'arcade' && !vol.free && !(lastScoreAt >= (vol.t0 || 0))) softMiss(); }
 
   // ---------------------------------------------------------------------------------
   // firing
@@ -2934,7 +2963,9 @@ var G = window.G = window.G || {};
     return (lv.multi > 0 && shots % m[0] === 0) ? m[1] : 1;
   }
   function fireVolley(tx, ty, scatter, randomSky) {
-    var n = volleyCount(), vol = { left: n, scored: false, x: 1, t0: Date.now() }, hue, i;
+    var n0 = volleyCount(), n = n0, vol, hue, i;
+    if (lv.extra > 0 && Math.random() < Math.min(1, lv.extra * 0.1)) n++;      // extra missile: same aim, small scatter
+    vol = { left: n, scored: false, x: 1, t0: Date.now(), depth: 0 };
     hue = launchOne(tx, ty, vol);
     var R = (G.fx && G.fx.burstRadius) ? G.fx.burstRadius('peony', sizeMul()) : 80;
     for (i = 1; i < n; i++) {
@@ -2943,7 +2974,10 @@ var G = window.G = window.G || {};
           if (mode !== 'arcade') { vol.left--; return; }
           var x = tx, y = ty;
           if (randomSky) { x = rnd(0.06, 0.94) * G.w; y = rnd(0.1, 0.62) * G.h; }
-          else { x = clamp(tx + rnd(-1, 1) * R * scatter, 8, G.w - 8); y = clamp(ty + rnd(-1, 1) * R * scatter, 8, G.h * 0.8); }
+          else {
+            var sc = (k >= n0) ? 0.3 : scatter;
+            x = clamp(tx + rnd(-1, 1) * R * sc, 8, G.w - 8); y = clamp(ty + rnd(-1, 1) * R * sc, 8, G.h * 0.8);
+          }
           launchOne(x, y, vol);
         }, 90 * k);
       })(i);
@@ -4166,12 +4200,81 @@ var G = window.G = window.G || {};
     if (i < 0) return 'Auto';
     return (o && o[i] && o[i].name) ? String(o[i].name) : '#' + (i + 1);
   }
-  function stepCat(cat, dir) {
-    var o = G.towns.OPTIONS[cat[1]]; if (!o || !o.length) return;
-    var st = curStyle(), lo = cat[3] ? -1 : 0, n = o.length - lo;
-    var v = st[cat[0]]; if (v < lo || v >= o.length) v = lo;
-    st[cat[0]] = lo + (((v - lo + dir) % n) + n) % n;
-    applyStyle(st);
+  function effHue(st) { return st.h < 0 ? myHue() : st.h; }
+  // dependency signature of a section: everything except its own category, plus colour
+  function sectSig(ci, st) {
+    var s = '', k;
+    for (k = 0; k < CATS.length; k++) if (k !== ci) s += st[CATS[k][0]] + '.';
+    return s + effHue(st);
+  }
+  var TW_W = 56, TW_H = 46;
+  var thumbCache = {}, thumbCount = 0;
+  function thumbCanvas(ci, idx, st) {
+    var c = CATS[ci], key = c[0] + idx + '|' + sectSig(ci, st), hit = thumbCache[key];
+    if (hit) return hit;
+    var dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    var cv = document.createElement('canvas');
+    cv.width = Math.round(TW_W * dpr); cv.height = Math.round(TW_H * dpr);
+    var ctx = cv.getContext('2d');
+    ctx.scale(dpr, dpr);
+    var s2 = { m: st.m, s: st.s, a: st.a, b: st.b, h: st.h };
+    s2[c[0]] = idx;
+    safe2(function () { G.towns.drawPreview(ctx, TW_W, TW_H, s2, effHue(st)); });
+    if (!c[3] && idx === 0 && G.towns.OPTIONS[c[1]][0] && /^none$/i.test(G.towns.OPTIONS[c[1]][0].id || G.towns.OPTIONS[c[1]][0].name)) {
+      // 'None' option: dim the plain town and mark it with a cross
+      ctx.save();
+      ctx.fillStyle = 'rgba(10,6,48,0.45)'; ctx.fillRect(0, 0, TW_W, TW_H);
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(TW_W / 2 - 9, TW_H / 2 - 9); ctx.lineTo(TW_W / 2 + 9, TW_H / 2 + 9);
+      ctx.moveTo(TW_W / 2 + 9, TW_H / 2 - 9); ctx.lineTo(TW_W / 2 - 9, TW_H / 2 + 9); ctx.stroke();
+      ctx.restore();
+    }
+    if (thumbCount > 600) { thumbCache = {}; thumbCount = 0; }
+    thumbCache[key] = cv; thumbCount++;
+    return cv;
+  }
+  var thumbJobs = [], thumbTimer = 0, thumbDebounce = 0, thumbGen = 0;
+  function paintTile(tile, ci, st) {
+    var src = thumbCanvas(ci, tile.idx, st), ctx = tile.cv.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, tile.cv.width, tile.cv.height);
+    ctx.drawImage(src, 0, 0);
+    tile.painted = true;
+  }
+  function pumpThumbs(gen) {
+    thumbTimer = 0;
+    if (gen !== thumbGen) return;
+    var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    while (thumbJobs.length) {
+      var j = thumbJobs.shift();
+      if (j.sig !== T.sects[j.ci].want) continue; // superseded
+      paintTile(j.tile, j.ci, j.st);
+      j.tile.sig = j.sig;
+      var now = (window.performance && performance.now) ? performance.now() : Date.now();
+      if (now - t0 > 8) break;
+    }
+    if (thumbJobs.length) thumbTimer = setTimeout(function () { pumpThumbs(gen); }, 0);
+  }
+  function queueThumbs() {
+    thumbDebounce = 0;
+    if (!T || !TW() || townWrap.style.display === 'none') return;
+    var st = curStyle(), jobs = [];
+    CATS.forEach(function (c, ci) {
+      var sec = T.sects[ci], sig = sectSig(ci, st);
+      sec.want = sig;
+      sec.tiles.forEach(function (tile) {
+        if (tile.sig !== sig) jobs.push({ tile: tile, ci: ci, sig: sig, st: st });
+      });
+    });
+    if (!jobs.length) return;
+    thumbGen++; thumbJobs = jobs;
+    if (thumbTimer) clearTimeout(thumbTimer);
+    var g = thumbGen;
+    thumbTimer = setTimeout(function () { pumpThumbs(g); }, 0);
+  }
+  function scheduleThumbs(delay) {
+    if (thumbDebounce) clearTimeout(thumbDebounce);
+    thumbDebounce = setTimeout(queueThumbs, delay);
   }
   function renderTown() {
     if (!T) return;
@@ -4180,7 +4283,16 @@ var G = window.G = window.G || {};
     T.body.style.display = t ? 'block' : 'none';
     if (!t) return;
     var st = curStyle(), ph = myHue();
-    CATS.forEach(function (c, i) { T.names[i].textContent = optName(c, st[c[0]]); });
+    CATS.forEach(function (c, ci) {
+      T.sects[ci].tiles.forEach(function (tile) {
+        var on = tile.idx === st[c[0]];
+        tile.btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        tile.btn.style.borderColor = on ? '#ffd428' : 'rgba(180,140,255,0.25)';
+        tile.btn.style.background = on ? 'rgba(255,212,40,0.2)' : 'rgba(255,255,255,0.07)';
+        tile.btn.style.boxShadow = on ? '0 0 0 2px #ffd428' : 'none';
+        tile.lab.style.color = on ? '#ffd428' : '#f3eaff';
+      });
+    });
     var auto = st.h < 0;
     T.match.checked = auto;
     T.hue.value = String(auto ? ph : st.h);
@@ -4190,9 +4302,11 @@ var G = window.G = window.G || {};
       ctx.clearRect(0, 0, cv.width, cv.height);
       if (typeof t.drawPreview === 'function') t.drawPreview(ctx, cv.width, cv.height, st, auto ? ph : st.h);
     } catch (e) { }
+    // first open: start right away; later changes: debounce
+    scheduleThumbs(T.opened ? 120 : 0);
+    T.opened = true;
   }
   function buildTown(host) {
-    var BIG = 'font:700 26px ' + FONT + ';color:#1a0a3d;background:#ffd428;border:0;border-radius:12px;min-width:56px;min-height:52px;cursor:pointer;touch-action:manipulation;padding:0';
     var msg = el('div', 'font:16px ' + FONT + ';opacity:.8;padding:10px 0', 'Towns are not loaded yet.', host);
     var body = el('div', '', null, host);
     var top = el('div', 'display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:12px', null, body);
@@ -4201,19 +4315,31 @@ var G = window.G = window.G || {};
     var btns = el('div', 'display:flex;gap:10px;flex-wrap:wrap;flex:1 1 150px;justify-content:center', null, top);
     var rnd = el('button', BTN, 'Randomize', btns); rnd.type = 'button';
     var rst = el('button', BTN.replace('#ffd428', 'rgba(255,255,255,0.85)'), 'Reset (auto)', btns); rst.type = 'button';
-    var names = [];
-    CATS.forEach(function (c) {
-      var row = el('div', 'display:flex;align-items:center;gap:8px;margin-bottom:8px', null, body);
-      el('div', 'font:600 16px ' + FONT + ';width:58px;opacity:.85;flex:0 0 auto', c[2], row);
-      var pv = el('button', BIG, '‹', row); pv.type = 'button'; pv.setAttribute('aria-label', 'Previous ' + c[2]);
-      var nm = el('div', 'flex:1 1 0;min-width:0;text-align:center;font:700 18px ' + FONT + ';background:rgba(255,255,255,0.08);border-radius:12px;padding:13px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', '', row);
-      var nx = el('button', BIG, '›', row); nx.type = 'button'; nx.setAttribute('aria-label', 'Next ' + c[2]);
-      pv.addEventListener('click', function (e) { e.preventDefault(); stepCat(c, -1); });
-      nx.addEventListener('click', function (e) { e.preventDefault(); stepCat(c, 1); });
-      names.push(nm);
+    var sects = [];
+    CATS.forEach(function (c, ci) {
+      el('div', 'font:700 17px ' + FONT + ';color:#ffd428;margin:12px 0 6px', c[2], body);
+      var grid = el('div', 'display:grid;grid-template-columns:repeat(auto-fill,minmax(68px,1fr));gap:8px', null, body);
+      var opts = G.towns && G.towns.OPTIONS && G.towns.OPTIONS[c[1]] || [];
+      var tiles = [], sec = { tiles: tiles, want: '' };
+      for (var i = c[3] ? -1 : 0; i < opts.length; i++) (function (idx) {
+        var name = optName(c, idx);
+        var b = el('button', 'display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:3px;min-height:72px;min-width:0;padding:5px 3px 4px;box-sizing:border-box;' +
+          'border:2px solid rgba(180,140,255,0.25);border-radius:12px;background:rgba(255,255,255,0.07);color:#f3eaff;cursor:pointer;touch-action:manipulation;font-family:' + FONT, null, grid);
+        b.type = 'button'; b.setAttribute('aria-label', c[2] + ': ' + name); b.title = name;
+        var tcv = el('canvas', 'position:static;display:block;width:' + TW_W + 'px;height:' + TW_H + 'px;border-radius:7px;background:linear-gradient(#0a0630,#1d0f55);flex:0 0 auto;pointer-events:none', null, b);
+        var dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+        tcv.width = Math.round(TW_W * dpr); tcv.height = Math.round(TW_H * dpr);
+        var lab = el('div', 'font:600 11px/13px ' + FONT + ';max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none', name, b);
+        b.addEventListener('click', function (e) {
+          e.preventDefault();
+          var st = curStyle(); st[c[0]] = idx; applyStyle(st);
+        });
+        tiles.push({ btn: b, cv: tcv, lab: lab, idx: idx, sig: null });
+      })(i);
+      sects.push(sec);
     });
-    var crow = el('div', 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 4px', null, body);
-    el('div', 'font:600 16px ' + FONT + ';width:58px;opacity:.85;flex:0 0 auto', 'Colour', crow);
+    var crow = el('div', 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 4px', null, body);
+    el('div', 'font:700 17px ' + FONT + ';color:#ffd428;width:58px;flex:0 0 auto', 'Colour', crow);
     var hue = el('input', 'flex:1 1 180px;min-width:140px;height:34px;margin:0;border-radius:17px;-webkit-appearance:none;appearance:none;' +
       'background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00);outline:none;touch-action:pan-y', null, crow);
     hue.type = 'range'; hue.min = '0'; hue.max = '359'; hue.step = '1'; hue.value = '0'; hue.setAttribute('aria-label', 'Town colour');
@@ -4236,7 +4362,7 @@ var G = window.G = window.G || {};
         '.tf-hue::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:#fff;border:3px solid #1a0a3d}';
       document.head.appendChild(stl); hue.className = 'tf-hue';
     } catch (e) { }
-    T = { msg: msg, body: body, cv: cv, names: names, hue: hue, match: match };
+    T = { msg: msg, body: body, cv: cv, sects: sects, hue: hue, match: match, opened: false };
   }
   var tabBtns = null, statsWrap = null, townWrap = null;
   function showTab(i) {
