@@ -59,7 +59,10 @@ var G = window.G = window.G || {};
 
   function rnd(a, b) { return (G.rand ? G.rand(a, b) : a + Math.random() * (b - a)); }
   function sc() { return Math.min(G.w || 800, G.h || 800) / 800; }
-  function pickKind() { return KINDS[Math.floor(Math.random() * KINDS.length)]; }
+  function pickKind(list) { var L = (list && list.length) ? list : KINDS; var k = L[Math.floor(Math.random() * L.length)]; return KINDS.indexOf(k) < 0 ? KINDS[0] : k; }
+  var curWhite = false;   // arcade 'white' colour: burst particles are white-hot (set only during a burst)
+  // approximate visible burst radius per kind at scale 1 (px); arcade uses it as the hit radius
+  var BR = { peony: 115, ring: 70, willow: 85, heart: 65, star: 70, crackle: 90, double: 75 };
   function audio(fn, v) { try { if (G.audio && G.audio[fn]) G.audio[fn](v); } catch (e) {} }
 
   // ---- quality levels (3 = best .. 0 = cheapest) ----
@@ -107,6 +110,7 @@ var G = window.G = window.G || {};
   // tw: twinkle, wh: white-hot, tr: emits trail, ck: crackle pop.  Pooled objects, positional args (no literals).
   function mk(x, y, vx, vy, life, hue, size, drag, grav, tw, wh, tr, ck) {
     var p;
+    if (curWhite) wh = 1;
     if (P.length >= Q.maxp) {              // full: recycle a particle instead of splicing the array
       if (ov >= P.length) ov = 0;
       p = P[ov++];
@@ -204,19 +208,31 @@ var G = window.G = window.G || {};
     }
   }
 
-  function flash(x, y, hue, big) {
-    F.push({ x: x, y: y, hue: hue, t: 0, max: big ? 0.55 : 0.3, r: (big ? 190 : 80) * sc() });
+  function burstW(x, y, hue, kind, s, white) {
+    curWhite = !!white;
+    try { burst(x, y, hue, kind, s); } finally { curWhite = false; }
+  }
+
+  function flash(x, y, hue, big, sm) {
+    F.push({ x: x, y: y, hue: hue, t: 0, max: big ? 0.55 : 0.3, r: (big ? 190 : 80) * sc() * (sm || 1) });
     if (F.length > 60) F.shift();
   }
 
   // ---- API ----
   var fx = G.fx = {};
 
-  fx.explodeAt = function (x, y, hue, kind) {
+  // opts (optional, arcade): sizeMul (burst scale), kinds (allowed list when kind omitted), hues (palette when hue omitted), white
+  fx.explodeAt = function (x, y, hue, kind, opts) {
+    var sm = 1, white = false;
+    if (opts) {
+      if (opts.sizeMul > 0 && opts.sizeMul < 6) sm = opts.sizeMul;
+      white = !!opts.white;
+      if ((hue === undefined || hue === null) && opts.hues && opts.hues.length) hue = opts.hues[Math.floor(Math.random() * opts.hues.length)];
+    }
     if (hue === undefined || hue === null) hue = rnd(0, 360);
-    if (!kind || KINDS.indexOf(kind) < 0) kind = pickKind();
-    burst(x, y, hue, kind, 1);
-    flash(x, y, hue, true);
+    if (!kind || KINDS.indexOf(kind) < 0) kind = pickKind(opts && opts.kinds);
+    burstW(x, y, hue, kind, sm, white);
+    flash(x, y, hue, true, sm);
     audio('boom', 0.6);
   };
 
@@ -236,14 +252,23 @@ var G = window.G = window.G || {};
     var y0 = o.y0 !== undefined ? o.y0 : (G.h || 600);
     var tx = o.tx !== undefined ? o.tx : x;
     var ty = o.ty !== undefined ? o.ty : (G.h || 600) * 0.3;
-    var hue = o.hue !== undefined ? o.hue : rnd(0, 360);
+    var hue = o.hue !== undefined ? o.hue : ((o.hues && o.hues.length) ? o.hues[Math.floor(Math.random() * o.hues.length)] : rnd(0, 360));
     var dx = tx - x, dy = ty - y0, dist = Math.sqrt(dx * dx + dy * dy) || 1;
     var dur = Math.max(0.35, Math.min(1.1, dist / (900 * Math.max(0.5, sc()))));
-    if (R.length > Q.rockets) R.shift();
+    if (R.length > Q.rockets) dropRocket(R.shift());
     R.push({ x0: x, y0: y0, tx: tx, ty: ty, x: x, y: y0, t: 0, dur: dur, hue: hue,
-      kind: o.kind || pickKind(), wob: rnd(0, TAU), wa: rnd(4, 12) * sc(), acc: 0 });
+      kind: (o.kind && KINDS.indexOf(o.kind) >= 0) ? o.kind : pickKind(o.kinds), sm: (o.sizeMul > 0 && o.sizeMul < 6) ? o.sizeMul : 1,
+      wh: o.white ? 1 : 0, cb: typeof o.onBurst === 'function' ? o.onBurst : null, wob: rnd(0, TAU), wa: rnd(4, 12) * sc(), acc: 0 });
     audio('whoosh', 0.5);
   };
+
+  // a rocket evicted before arriving still reports its burst (arcade scoring must never hang)
+  function dropRocket(r) {
+    if (r && r.cb) { try { r.cb(r.tx, r.ty, r.kind, r.sm, true); } catch (e) {} }
+  }
+
+  fx.burstRadius = function (kind, sizeMul) { return (BR[kind] || 80) * sc() * (sizeMul > 0 ? sizeMul : 1); };
+  fx.KINDS = KINDS;
 
   fx.spark = function (x0, y0, x1, y1, hue, onArrive) {
     if (S.length > 120) { var old = S.shift(); try { if (old.cb) old.cb(); } catch (e) {} }
@@ -275,9 +300,10 @@ var G = window.G = window.G || {};
       }
       if (k >= 1) {
         R.splice(i, 1);
-        burst(r.tx, r.ty, r.hue, r.kind, 1);
-        flash(r.tx, r.ty, r.hue, true);
+        burstW(r.tx, r.ty, r.hue, r.kind, r.sm, r.wh);
+        flash(r.tx, r.ty, r.hue, true, r.sm);
         audio('boom', 0.7);
+        if (r.cb) { try { r.cb(r.tx, r.ty, r.kind, r.sm, false); } catch (e3) {} }
       }
     }
 
@@ -438,7 +464,7 @@ var G = window.G = window.G || {};
     qLevel = level; Q = QL[level];
     fx.quality = level; fx.scale = Q.scale;
     if (P.length > Q.maxp) { while (P.length > Q.maxp) FREE.push(P.pop()); }
-    if (R.length > Q.rockets) R.splice(0, R.length - Q.rockets);
+    if (R.length > Q.rockets) { var dr = R.splice(0, R.length - Q.rockets); for (var di = 0; di < dr.length; di++) dropRocket(dr[di]); }
     return level;
   };
   fx.quality = 3; fx.scale = 1;
@@ -538,13 +564,15 @@ var G = window.G = window.G || {};
     texts.push({ x: x, y: y, s: s, col: col, t: 0, life: 1.2, sz: 40 * sc() + 8, dx: rnd(-14, 14) });
   }
 
-  function pop(t) {
-    if (!t || t.state === 'popping' || t.state === 'dead') return;
+  function pop(t, mult, combo) {
+    if (!t || t.state === 'popping' || t.state === 'dead') return 0;
     t.state = 'popping'; t.t = 0; t.pending = false;
     var x = t.x, y = t.y;
     try { if (G.fx && G.fx.explodeAt) G.fx.explodeAt(x, y, hueOf(t)); } catch (e) {}
     try { if (G.audio && G.audio.pop) G.audio.pop(0.5); } catch (e2) {}
-    addText(x, y - t.size * 0.3, '+' + t.pts, pick(TEXT_COLS));
+    var pts = mult ? Math.max(1, Math.round(t.pts * mult)) : t.pts;
+    addText(x, y - t.size * 0.3, '+' + pts + (combo > 1 ? ' x' + combo : ''), pick(TEXT_COLS));
+    return pts;
   }
 
   function hit(t, fx, fy, hue) {
@@ -908,21 +936,44 @@ var G = window.G = window.G || {};
     ctx.restore();
   };
 
+  // read-only snapshot (tests / tooling)
+  T.positions = function () {
+    return list.map(function (t) { return { x: t.x, y: t.y, size: t.size, pts: t.pts, state: t.state, type: t.type }; });
+  };
+
+  // returns {n, pts}: targets sparked / their base points (they pop when the spark arrives)
   T.hitAll = function (fromX, fromY, hue) {
     fromX = num(fromX, (G.w || 800) / 2); fromY = num(fromY, G.h || 600);
     hue = num(hue, 50);
-    var snap = list.slice();
-    for (var i = 0; i < snap.length; i++) hit(snap[i], fromX, fromY, hue);
+    var snap = list.slice(), n = 0, pts = 0;
+    for (var i = 0; i < snap.length; i++) {
+      var t = snap[i];
+      if (t.state === 'popping' || t.state === 'dead' || t.pending) continue;
+      n++; pts += t.pts;
+      hit(t, fromX, fromY, hue);
+    }
+    return { n: n, pts: pts };
   };
 
-  T.hitAt = function (x, y, r) {
+  // Pops targets whose body overlaps the circle (x,y,r). Free mode: body = 0.5 (generous, as before).
+  // opts (arcade): body (fraction of target size counted as its radius), dry (only count, pop nothing),
+  // mult (points factor), combo (shown as " xN" in the label).  Returns {n, pts} (pts = points actually awarded;
+  // with dry: what would be awarded).
+  T.hitAt = function (x, y, r, opts) {
     r = num(r, 60 * sc());
-    var snap = list.slice();
+    var body = 0.5, dry = false, mult = 0, combo = 0;
+    if (opts) { body = num(opts.body, 0.5); dry = !!opts.dry; mult = num(opts.mult, 0); combo = num(opts.combo, 0); }
+    var snap = list.slice(), n = 0, pts = 0;
     for (var i = 0; i < snap.length; i++) {
       var t = snap[i];
       if (t.state === 'popping' || t.state === 'dead') continue;
-      if (Math.hypot(t.x - x, t.y - y) <= r + t.size * 0.5) pop(t);
+      if (Math.hypot(t.x - x, t.y - y) <= r + t.size * body) {
+        n++;
+        if (dry) pts += mult ? Math.max(1, Math.round(t.pts * mult)) : t.pts;
+        else pts += pop(t, mult, combo);
+      }
     }
+    return { n: n, pts: pts };
   };
 })();
 
@@ -1361,7 +1412,11 @@ var G = window.G = window.G || {};
     if (o && isFinite(o.x) && isFinite(o.y)) return o;
     return { x: fx, y: G.h };
   }
+  // arcade hooks: when G.arcade is absent / not active everything below behaves exactly as before
+  function arcadeOn() { try { return !!(G.arcade && G.arcade.active && G.arcade.active()); } catch (e) { return false; } }
+  function inHud(t) { try { return !!(t && t.closest && t.closest('.tf-ui')); } catch (e) { return false; } }
   function keyFire(id) {
+    if (arcadeOn()) { try { if (G.arcade.key) G.arcade.key(id); } catch (e) { } return; }
     var P = G.keyParams(id), o = selfOrigin(P.x, G.h);
     var tx = clamp(o.x + (P.tx - P.x), G.w * 0.05, G.w * 0.95);
     if (G.fx && G.fx.launch) G.fx.launch({ x: o.x, y0: o.y, tx: tx, ty: P.ty, hue: P.hue, kind: P.kind });
@@ -1369,6 +1424,7 @@ var G = window.G = window.G || {};
     try { if (G.towns && G.towns.pulse) G.towns.pulse(null, P.hue); } catch (e) { }
   }
   function tapFire(px, py) {
+    if (arcadeOn()) { return rand(0, 360); }   // arcade: the shot is fired on release (tap) so a drag does not waste ammo
     var hue = rand(0, 360), o = selfOrigin(clamp(px + rand(-0.08, 0.08) * G.w, 10, G.w - 10), G.h), x0 = o.x;
     if (G.fx && G.fx.launch) G.fx.launch({ x: x0, y0: o.y, tx: px, ty: py, hue: hue, kind: pick(KINDS) });
     try { if (G.towns && G.towns.pulse) G.towns.pulse(null, hue); } catch (e) { }
@@ -1458,7 +1514,7 @@ var G = window.G = window.G || {};
   var ptrs = {};
   function now() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
   function onDown(e) {
-    if (G.uiOpen || inExit(e.target)) return;
+    if (G.uiOpen || inExit(e.target) || inHud(e.target)) return;
     e.preventDefault();
     if (!playing) startPlay();
     try { canvas.setPointerCapture(e.pointerId); } catch (er) { }
@@ -1499,7 +1555,10 @@ var G = window.G = window.G || {};
     delete ptrs[e.pointerId];
     if (e.type === 'pointercancel') return;
     e.preventDefault();
-    if (p.len < 30) return; // plain tap: rocket already launched
+    if (p.len < 30) { // plain tap: rocket already launched (arcade: fired now, exactly at the pointer)
+      if (arcadeOn()) { try { if (G.arcade.tap) G.arcade.tap(p.x, p.y); } catch (er) { } }
+      return;
+    }
     var h = p.hist, a = h[0], b = h[h.length - 1], dtm = Math.max(30, b.t - a.t) / 1000;
     var vx = (b.x - a.x) / dtm, vy = (b.y - a.y) / dtm, sp = Math.hypot(vx, vy);
     var D = Math.hypot(p.x - p.sx, p.y - p.sy), kind;
@@ -1508,6 +1567,7 @@ var G = window.G = window.G || {};
     else if (sp > 900 && vy > 0.6 * sp) kind = 'crackle';
     else if (sp > 900) kind = 'star';
     else kind = pick(p.len > 300 ? ['double', 'peony', 'heart'] : ['peony', 'heart', 'double']);
+    if (arcadeOn()) { try { if (G.arcade.release) G.arcade.release(p.x, p.y, kind, p.hue); } catch (er) { } return; }
     if (G.fx && G.fx.explodeAt) G.fx.explodeAt(p.x, p.y, p.hue, kind);
     if (G.targets && G.targets.hitAt) G.targets.hitAt(p.x, p.y, 100 * U);
   }
@@ -1518,7 +1578,7 @@ var G = window.G = window.G || {};
 
   // ---------- block browser gestures ----------
   function block(e) { if (G.uiOpen) return; e.preventDefault(); }
-  function blockTouch(e) { if (G.uiOpen || inExit(e.target)) return; if (e.cancelable) e.preventDefault(); }
+  function blockTouch(e) { if (G.uiOpen || inExit(e.target) || inHud(e.target)) return; if (e.cancelable) e.preventDefault(); }
   ['contextmenu', 'dragstart', 'selectstart', 'gesturestart', 'gesturechange', 'gestureend', 'dblclick'].forEach(function (n) {
     document.addEventListener(n, block, { capture: true, passive: false });
   });
@@ -2521,6 +2581,682 @@ var G = window.G = window.G || {};
   };
 })();
 
+var G = window.G = window.G || {};
+(function () {
+  'use strict';
+  // Arcade mode: limited clip + reload, position-based scoring, combo, points as currency, upgrades.
+  // Every shell/targets/fireworks hook is guarded, so a failure here can never break free play.
+
+  var LS_KEY = 'tf_arcade';
+  var BASE_CLIP = 10, BASE_RELOAD = 2.0, BASE_WINDOW = 2.0, BASE_CAP = 10;
+  var BODY = 0.35;                       // fraction of a target's size that counts as its body radius in arcade
+  var MAX_NUM = 999999999;
+
+  // ---------------------------------------------------------------------------------
+  // THE tuning table. cost(level) = price of buying level+1 while at `level` (0 once maxed).
+  // ---------------------------------------------------------------------------------
+  var COLORS = [   // [hue, white?]  first 4 = starting families, then unlocked 2 at a time (level 1..4 = full rainbow), 5 gold, 6 white
+    [0], [50], [130], [215],
+    [25], [300], [180], [265], [85], [330], [160], [240],
+    [40], [55, 1]
+  ];
+  var COLOR_COUNT = [4, 6, 8, 10, 12, 13, 14];                        // palette size at level 0..6
+  var KIND_ORDER = ['peony', 'ring', 'heart', 'star', 'double', 'willow', 'crackle'];   // level n unlocks the first n+1
+  var MULTI = [[0, 1], [6, 2], [5, 2], [4, 2], [4, 3], [3, 3]];       // level -> [every Nth shot, rockets]
+
+  function tbl(costs) { return function (lv) { return lv >= 0 && lv < costs.length ? costs[lv] : 0; }; }
+  var UPGRADES = [
+    { id: 'clip', name: 'Bigger clip', desc: 'More shots before reloading', icon: '📦', max: 5, cost: tbl([40, 90, 180, 340, 600]),
+      info: function (l) { return (BASE_CLIP + 4 * l) + ' shots'; } },
+    { id: 'reload', name: 'Quick reload', desc: 'Reload faster', icon: '⚡', max: 5, cost: tbl([50, 110, 220, 400, 700]),
+      info: function (l) { return reloadFor(l).toFixed(1) + ' s'; } },
+    { id: 'size', name: 'Big bang', desc: 'Bigger explosions that hit more', icon: '💥', max: 6, cost: tbl([45, 100, 200, 380, 650, 1000]),
+      info: function (l) { return '+' + (15 * l) + '% size'; } },
+    { id: 'colors', name: 'Colours', desc: 'Unlock more firework colours', icon: '🎨', max: 6, cost: tbl([30, 70, 140, 260, 450, 700]),
+      info: function (l) { return COLOR_COUNT[l] + ' colours'; } },
+    { id: 'patterns', name: 'Patterns', desc: 'Unlock new burst shapes', icon: '✨', max: 6, cost: tbl([40, 90, 170, 300, 520, 800]),
+      info: function (l) { return (l + 1) + ' of ' + KIND_ORDER.length + ' shapes'; } },
+    { id: 'combo', name: 'Combo time', desc: 'Longer window to keep a combo', icon: '⏱️', max: 6, cost: tbl([50, 110, 210, 380, 640, 1000]),
+      info: function (l) { return windowFor(l).toFixed(1) + ' s'; } },
+    { id: 'cap', name: 'Combo cap', desc: 'Higher maximum multiplier', icon: '🔥', max: 5, cost: tbl([60, 140, 280, 520, 900]),
+      info: function (l) { return 'max x' + capFor(l); } },
+    { id: 'multi', name: 'Multi-shot', desc: 'Every few shots fire extra rockets', icon: '🎆', max: 5, cost: tbl([120, 260, 500, 900, 1500]),
+      info: function (l) { return l ? 'every ' + MULTI[l][0] + ' shots: ' + MULTI[l][1] + ' rockets' : 'off'; } },
+    { id: 'bonus', name: 'Bonus points', desc: 'Extra points on every hit', icon: '💰', max: 8, cost: tbl([60, 120, 220, 380, 600, 900, 1300, 1800]),
+      info: function (l) { return '+' + (10 * l) + '%'; } }
+  ];
+  var BY_ID = {};
+  UPGRADES.forEach(function (u) { BY_ID[u.id] = u; });
+
+  function reloadFor(l) { return Math.max(0.8, BASE_RELOAD - 0.24 * l); }
+  function windowFor(l) { return BASE_WINDOW + 0.4 * l; }
+  function capFor(l) { return BASE_CAP + 2 * l; }
+
+  // ---------------------------------------------------------------------------------
+  // state
+  // ---------------------------------------------------------------------------------
+  var mode = 'free';
+  var pts = 0, total = 0, lv = {};
+  UPGRADES.forEach(function (u) { lv[u.id] = 0; });
+  var ammo = BASE_CLIP, reloading = false, reloadTimer = 0, shots = 0;
+  var combo = 0, comboEnd = 0, comboTimer = 0;
+  var dirtyTimer = 0, listeners = [];
+
+  function rnd(a, b) { return G.rand ? G.rand(a, b) : a + Math.random() * (b - a); }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function clipMax() { return BASE_CLIP + 4 * lv.clip; }
+  function sizeMul() { return 1 + 0.15 * lv.size; }
+  function bonusMul() { return 1 + 0.1 * lv.bonus; }
+  function safe(fn) { try { return fn(); } catch (e) { return undefined; } }
+
+  // ---------------------------------------------------------------------------------
+  // persistence
+  // ---------------------------------------------------------------------------------
+  function encode() {
+    var a = ['p' + Math.min(MAX_NUM, Math.max(0, Math.floor(pts))), 't' + Math.min(MAX_NUM, Math.max(0, Math.floor(total)))];
+    UPGRADES.forEach(function (u) { if (lv[u.id] > 0) a.push(u.id + lv[u.id]); });
+    return a.join(',');
+  }
+  function decode(str) {
+    if (typeof str !== 'string' || str.length < 1 || str.length > 200 || !/^[a-z0-9,]+$/.test(str)) return null;
+    var out = { p: 0, t: 0, u: {} }, parts = str.split(','), ok = false;
+    for (var i = 0; i < parts.length; i++) {
+      var m = /^([a-z]+)(\d{1,10})$/.exec(parts[i]);
+      if (!m) continue;
+      var n = parseInt(m[2], 10);
+      if (!isFinite(n)) continue;
+      if (m[1] === 'p') { out.p = Math.min(MAX_NUM, n); ok = true; }
+      else if (m[1] === 't') { out.t = Math.min(MAX_NUM, n); ok = true; }
+      else if (BY_ID[m[1]]) { out.u[m[1]] = clamp(n, 0, BY_ID[m[1]].max); ok = true; }
+    }
+    if (out.t < out.p) out.t = out.p;
+    return ok ? out : null;
+  }
+  function saveLocal() {
+    try { localStorage.setItem(LS_KEY, encode()); } catch (e) { }
+  }
+  function loadLocal() {
+    try {
+      var st = decode(localStorage.getItem(LS_KEY));
+      if (st) { pts = st.p; total = st.t; for (var k in st.u) lv[k] = st.u[k]; }
+    } catch (e) { }
+    ammo = clipMax();
+  }
+  function changed() {
+    notify();
+    if (dirtyTimer) return;
+    dirtyTimer = setTimeout(function () {
+      dirtyTimer = 0;
+      saveLocal();
+      if (typeof A.onChange === 'function') { try { A.onChange(encode()); } catch (e) { } }
+    }, 1500);
+  }
+  function flushNow() { if (dirtyTimer) { clearTimeout(dirtyTimer); dirtyTimer = 0; saveLocal(); } }
+  function notify() {
+    refreshHud();
+    for (var i = 0; i < listeners.length; i++) { try { listeners[i](); } catch (e) { } }
+  }
+
+  // ---------------------------------------------------------------------------------
+  // HUD (DOM; written only when a value changes; animations are CSS driven)
+  // ---------------------------------------------------------------------------------
+  var root, elPts, elCounter, elFill, elCount, elComboWrap, elComboTxt, elComboBar, elBanner;
+  var last = { ammo: -1, max: -1, pts: -1, combo: -1, low: '' };
+
+  function css() {
+    return '.tf-ar{position:fixed;left:max(12px,env(safe-area-inset-left));bottom:max(12px,env(safe-area-inset-bottom));z-index:15;' +
+      'display:none;flex-direction:column;align-items:flex-start;gap:8px;pointer-events:none;font:700 18px/1 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#fff;' +
+      '-webkit-user-select:none;user-select:none;touch-action:manipulation}' +
+      '.tf-ar.on{display:flex}' +
+      '.tf-ar .ar-row{display:flex;align-items:center;gap:8px}' +
+      '.tf-ar .ar-pts{padding:6px 12px;border-radius:16px;background:rgba(20,10,50,.5);border:1px solid rgba(255,255,255,.2);font-size:15px;color:#ffe27a;text-shadow:0 1px 2px rgba(0,0,0,.6)}' +
+      '.tf-ar .ar-count{position:relative;overflow:hidden;pointer-events:auto;cursor:pointer;min-height:44px;min-width:92px;box-sizing:border-box;padding:0 14px;border-radius:22px;' +
+      'background:rgba(20,10,50,.62);border:1px solid rgba(255,255,255,.3);display:flex;align-items:center;justify-content:center;gap:8px;touch-action:manipulation;' +
+      '-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}' +
+      '.tf-ar .ar-count:active{background:rgba(60,30,110,.75)}' +
+      '.tf-ar .ar-fill{position:absolute;left:0;top:0;bottom:0;right:0;background:linear-gradient(90deg,rgba(90,200,255,.55),rgba(150,240,255,.75));transform-origin:0 50%;transform:scaleX(0);pointer-events:none}' +
+      '.tf-ar .ar-ico,.tf-ar .ar-num{position:relative;z-index:1;text-shadow:0 1px 3px rgba(0,0,0,.7)}' +
+      '.tf-ar .ar-ico{font-size:20px}.tf-ar .ar-num{font-size:20px;letter-spacing:.5px;font-variant-numeric:tabular-nums}' +
+      '.tf-ar .ar-count.low .ar-num{color:#ffb347}.tf-ar .ar-count.empty .ar-num{color:#ff6a6a}' +
+      '.tf-ar .ar-count.rl .ar-num:after{content:" reloading";font-size:11px;letter-spacing:0;color:#bff;font-weight:700}' +
+      '.tf-ar .ar-count.shake{animation:tfarShake .22s}' +
+      '@keyframes tfarShake{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}50%{transform:translateX(5px)}75%{transform:translateX(-3px)}}' +
+      '.tf-ar .ar-combo{position:relative;overflow:hidden;display:none;min-width:64px;box-sizing:border-box;padding:7px 12px 11px;border-radius:16px;text-align:center;' +
+      'background:linear-gradient(180deg,#ffd84a,#ff8a1f);color:#3a1a5c;font-size:20px;border:2px solid #fff3a0;text-shadow:0 1px 0 rgba(255,255,255,.5)}' +
+      '.tf-ar .ar-combo.on{display:block;animation:tfarPop .25s}' +
+      '.tf-ar .ar-cbar{position:absolute;left:0;right:0;bottom:0;height:5px;background:#3a1a5c;transform-origin:0 50%}' +
+      '@keyframes tfarPop{0%{transform:scale(.7)}60%{transform:scale(1.15)}100%{transform:scale(1)}}' +
+      '.tf-ar-banner{position:fixed;left:50%;top:max(16px,env(safe-area-inset-top));z-index:30;transform:translateX(-50%);pointer-events:none;opacity:0;' +
+      'padding:10px 22px;border-radius:24px;background:rgba(30,10,80,.78);border:2px solid rgba(255,230,120,.8);color:#ffe27a;font:800 22px/1 system-ui,sans-serif;white-space:nowrap}' +
+      '.tf-ar-banner.show{animation:tfarBan 1.8s ease-out}' +
+      '@keyframes tfarBan{0%{opacity:0;transform:translate(-50%,-14px)}12%{opacity:1;transform:translate(-50%,0)}80%{opacity:1}100%{opacity:0}}';
+  }
+
+  function el(tag, cls, parent) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+
+  function buildHud() {
+    if (root || typeof document === 'undefined' || !document.body) return;
+    var st = el('style'); st.id = 'tf-ar-style'; st.textContent = css(); (document.head || document.body).appendChild(st);
+    root = el('div', 'tf-ar tf-ui'); root.id = 'tf-ar';
+    elPts = el('div', 'ar-pts tf-ui', root);
+    var row = el('div', 'ar-row tf-ui', root);
+    elCounter = el('div', 'ar-count tf-ui', row);
+    elCounter.setAttribute('role', 'button'); elCounter.setAttribute('aria-label', 'Reload');
+    elFill = el('div', 'ar-fill', elCounter);
+    var ico = el('span', 'ar-ico', elCounter); ico.textContent = '🚀';
+    elCount = el('span', 'ar-num', elCounter);
+    elComboWrap = el('div', 'ar-combo tf-ui', row);
+    elComboTxt = el('span', '', elComboWrap);
+    elComboBar = el('div', 'ar-cbar', elComboWrap);
+    elBanner = el('div', 'tf-ar-banner tf-ui'); elBanner.id = 'tf-ar-banner';
+    document.body.appendChild(root); document.body.appendChild(elBanner);
+    elCounter.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); if (mode === 'arcade') reload(true); });
+    refreshHud(true);
+  }
+
+  function refreshHud(force) {
+    if (!root) return;
+    var on = mode === 'arcade';
+    if (force || root.classList.contains('on') !== on) root.classList.toggle('on', on);
+    if (!on) return;
+    var mx = clipMax();
+    if (ammo !== last.ammo || mx !== last.max || force) {
+      last.ammo = ammo; last.max = mx;
+      elCount.textContent = ammo + '/' + mx;
+      var low = ammo <= 0 ? 'empty' : (ammo <= Math.max(2, Math.floor(mx * 0.2)) ? 'low' : '');
+      elCounter.className = 'ar-count tf-ui' + (low ? ' ' + low : '') + (reloading ? ' rl' : '');
+    }
+    var pt = Math.floor(pts);
+    if (pt !== last.pts || force) { last.pts = pt; elPts.textContent = '⭐ ' + pt; }
+  }
+
+  function showReload(on, secs) {
+    if (!elFill) return;
+    elFill.style.transition = 'none';
+    elFill.style.transform = 'scaleX(0)';
+    if (on) {
+      void elFill.offsetWidth;
+      elFill.style.transition = 'transform ' + secs + 's linear';
+      elFill.style.transform = 'scaleX(1)';
+    }
+    last.ammo = -1; refreshHud();
+  }
+
+  function showCombo() {
+    if (!elComboWrap) return;
+    if (combo < 1 || mode !== 'arcade') { elComboWrap.classList.remove('on'); last.combo = 0; return; }
+    var win = windowFor(lv.combo);
+    if (last.combo !== combo) { elComboTxt.textContent = '×' + combo; last.combo = combo; }
+    elComboWrap.classList.remove('on'); void elComboWrap.offsetWidth; elComboWrap.classList.add('on');
+    elComboBar.style.transition = 'none'; elComboBar.style.transform = 'scaleX(1)';
+    void elComboBar.offsetWidth;
+    elComboBar.style.transition = 'transform ' + win + 's linear'; elComboBar.style.transform = 'scaleX(0)';
+  }
+
+  function shake() {
+    if (!elCounter) return;
+    elCounter.classList.remove('shake'); void elCounter.offsetWidth; elCounter.classList.add('shake');
+  }
+
+  function banner(text) {
+    if (!elBanner) return;
+    elBanner.textContent = text;
+    elBanner.classList.remove('show'); void elBanner.offsetWidth; elBanner.classList.add('show');
+  }
+
+  // ---------------------------------------------------------------------------------
+  // clip / reload
+  // ---------------------------------------------------------------------------------
+  function beep(f, d, v) { try { if (G.audio && G.audio.blip) G.audio.blip(f, d, v); } catch (e) { } }
+
+  function reload(manual) {
+    if (mode !== 'arcade') return false;
+    if (reloading) return false;
+    if (ammo >= clipMax()) { if (manual) shake(); return false; }
+    reloading = true;
+    var secs = reloadFor(lv.reload);
+    showReload(true, secs);
+    beep(300, 0.08, 0.5);
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(function () {
+      reloadTimer = 0; reloading = false;
+      ammo = clipMax();
+      showReload(false);
+      beep(880, 0.12, 0.6);
+    }, secs * 1000);
+    return true;
+  }
+
+  function dry() {
+    shake(); beep(150, 0.05, 0.5);
+    if (!reloading && ammo <= 0) reload(false);
+  }
+
+  // spends one shot; false (with feedback) when impossible
+  function useShot() {
+    if (mode !== 'arcade') return false;
+    if (reloading || ammo <= 0) { dry(); return false; }
+    ammo--; shots++;
+    refreshHud();
+    if (ammo <= 0) reload(false);
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------------
+  // unlocked colours / patterns
+  // ---------------------------------------------------------------------------------
+  function pickColor() {
+    var n = COLOR_COUNT[clamp(lv.colors, 0, COLOR_COUNT.length - 1)];
+    return COLORS[Math.floor(Math.random() * n)];
+  }
+  function kindsOpen() { return KIND_ORDER.slice(0, clamp(lv.patterns, 0, KIND_ORDER.length - 1) + 1); }
+  function pickKind() { var k = kindsOpen(); return k[Math.floor(Math.random() * k.length)]; }
+
+  // ---------------------------------------------------------------------------------
+  // scoring
+  // ---------------------------------------------------------------------------------
+  function resetCombo() {
+    clearTimeout(comboTimer); comboTimer = 0;
+    if (combo) { combo = 0; showCombo(); }
+  }
+
+  function addPoints(n) {
+    n = Math.floor(n);
+    if (!(n > 0)) return;
+    pts = Math.min(MAX_NUM, pts + n); total = Math.min(MAX_NUM, total + n);
+    changed();
+  }
+
+  // a burst happened at (bx,by): hit-test by position with the real explosion radius
+  function onBurst(bx, by, kind, vol) {
+    vol.left--;
+    if (mode !== 'arcade' || G._remote || !G.targets || !G.targets.hitAt) { settle(vol); return; }
+    var R = (G.fx && G.fx.burstRadius) ? G.fx.burstRadius(kind, sizeMul()) : 80;
+    R = Math.max(R, 0) * 1;
+    var probe = G.targets.hitAt(bx, by, R, { dry: true, body: BODY });
+    if (probe && probe.n > 0) {
+      var now = Date.now();
+      if (!vol.scored) {
+        vol.scored = true;
+        combo = (combo > 0 && now <= comboEnd) ? Math.min(capFor(lv.cap), combo + 1) : 1;
+        comboEnd = now + windowFor(lv.combo) * 1000;
+        clearTimeout(comboTimer);
+        comboTimer = setTimeout(function () { comboTimer = 0; resetCombo(); }, windowFor(lv.combo) * 1000 + 30);
+        vol.x = combo;
+        showCombo();
+      } else {
+        comboEnd = Math.max(comboEnd, now + windowFor(lv.combo) * 1000);
+      }
+      var res = G.targets.hitAt(bx, by, R, { body: BODY, mult: vol.x * bonusMul(), combo: vol.x });
+      if (res && res.pts) addPoints(res.pts);
+    }
+    settle(vol);
+  }
+  function settle(vol) { if (vol.left <= 0 && !vol.scored && mode === 'arcade') resetCombo(); }
+
+  // ---------------------------------------------------------------------------------
+  // firing
+  // ---------------------------------------------------------------------------------
+  function origin(fx) {
+    var o = null;
+    try { if (G.towns && G.towns.origin) o = G.towns.origin(); } catch (e) { }
+    if (o && isFinite(o.x) && isFinite(o.y)) return o;
+    return { x: clamp(fx, 10, (G.w || 800) - 10), y: G.h || 600 };
+  }
+
+  function launchOne(tx, ty, vol) {
+    var c = pickColor(), kind = pickKind(), hue = c[0], o = origin(clamp(tx + rnd(-0.08, 0.08) * (G.w || 800), 10, (G.w || 800) - 10));
+    var sm = sizeMul();
+    try {
+      G.fx.launch({
+        x: o.x, y0: o.y, tx: tx, ty: ty, hue: hue, kind: kind, sizeMul: sm, white: !!c[1],
+        onBurst: function (bx, by, k) { try { onBurst(bx, by, k, vol); } catch (e) { vol.left--; } }
+      });
+    } catch (e) { vol.left--; }
+    try { if (G.towns && G.towns.pulse) G.towns.pulse(null, hue); } catch (e2) { }
+    return hue;
+  }
+
+  // one shot of the clip = a volley of 1..3 rockets; extras never aim at targets, they scatter around the point
+  function volleyCount() {
+    var m = MULTI[clamp(lv.multi, 0, MULTI.length - 1)];
+    return (lv.multi > 0 && shots % m[0] === 0) ? m[1] : 1;
+  }
+  function fireVolley(tx, ty, scatter, randomSky) {
+    var n = volleyCount(), vol = { left: n, scored: false, x: 1 }, hue, i;
+    hue = launchOne(tx, ty, vol);
+    var R = (G.fx && G.fx.burstRadius) ? G.fx.burstRadius('peony', sizeMul()) : 80;
+    for (i = 1; i < n; i++) {
+      (function (k) {
+        setTimeout(function () {
+          if (mode !== 'arcade') { vol.left--; return; }
+          var x = tx, y = ty;
+          if (randomSky) { x = rnd(0.06, 0.94) * G.w; y = rnd(0.1, 0.62) * G.h; }
+          else { x = clamp(tx + rnd(-1, 1) * R * scatter, 8, G.w - 8); y = clamp(ty + rnd(-1, 1) * R * scatter, 8, G.h * 0.8); }
+          launchOne(x, y, vol);
+        }, 90 * k);
+      })(i);
+    }
+    return hue;
+  }
+
+  function skyPoint() { return { x: rnd(0.06, 0.94) * (G.w || 800), y: rnd(0.1, 0.62) * (G.h || 600) }; }
+
+  // ---------------------------------------------------------------------------------
+  // API
+  // ---------------------------------------------------------------------------------
+  var A = G.arcade = {
+    UPGRADES: UPGRADES,
+    onChange: null,
+    onModeChange: null,
+    active: function () { return mode === 'arcade'; },
+    mode: function () { return mode; },
+    setMode: function (m, fromRemote) {
+      if (m !== 'free' && m !== 'arcade') return;
+      if (m === mode) return;
+      mode = m;
+      if (m === 'arcade') { if (ammo <= 0 && !reloading) reload(false); else if (reloading) showReload(true, reloadFor(lv.reload)); }
+      else { resetCombo(); }
+      refreshHud(true);
+      showCombo();
+      banner(m === 'arcade' ? 'Arcade mode on' : 'Arcade mode off');
+      if (!fromRemote && typeof A.onModeChange === 'function') { try { A.onModeChange(m); } catch (e) { } }
+      notify();
+    },
+    // --- input (called by shell.js instead of its normal fire logic while active) ---
+    key: function (id) {
+      if (mode !== 'arcade' || !useShot()) return;
+      var p = skyPoint();
+      fireVolley(p.x, p.y, 1, true);
+    },
+    tap: function (x, y) {
+      if (mode !== 'arcade' || !useShot()) return;
+      return fireVolley(x, y, 0.8, false);
+    },
+    release: function (x, y, kind, hue) {
+      if (mode !== 'arcade' || !G.fx || !G.fx.explodeAt) return;
+      var open = kindsOpen();
+      if (open.indexOf(kind) < 0) kind = open[Math.floor(Math.random() * open.length)];
+      if (!useShot()) { G.fx.explodeAt(x, y, hue, kind); return; }   // no ammo: cosmetic burst, no scoring
+      G.fx.explodeAt(x, y, hue, kind, { sizeMul: sizeMul() });
+      onBurst(x, y, kind, { left: 1, scored: false, x: 1 });
+    },
+    // --- clip ---
+    reload: function () { return reload(true); },
+    ammo: function () { return ammo; },
+    max: function () { return clipMax(); },
+    reloading: function () { return reloading; },
+    // --- progression ---
+    level: function (id) { return BY_ID[id] ? lv[id] : 0; },
+    points: function () { return Math.floor(pts); },
+    buy: function (id) {
+      var u = BY_ID[id];
+      if (!u) return false;
+      var l = lv[id];
+      if (l >= u.max) return false;
+      var c = u.cost(l);
+      if (!(c > 0) || pts < c) return false;
+      pts -= c; lv[id] = l + 1;
+      if (id === 'clip' && !reloading) ammo = Math.min(clipMax(), ammo + 4);   // the new slots come loaded
+      last.ammo = -1;
+      changed();
+      return true;
+    },
+    // --- persistence ---
+    getState: function () {
+      var u = {}; UPGRADES.forEach(function (x) { u[x.id] = lv[x.id]; });
+      return { p: Math.floor(pts), t: Math.floor(total), u: u };
+    },
+    setState: function (obj) {
+      if (!obj || typeof obj !== 'object') return false;
+      var p = +obj.p, t = +obj.t, any = false;
+      if (isFinite(p) && p >= 0) { pts = Math.max(pts, Math.min(MAX_NUM, Math.floor(p))); any = true; }
+      if (isFinite(t) && t >= 0) { total = Math.max(total, Math.min(MAX_NUM, Math.floor(t))); any = true; }
+      if (total < pts) total = pts;
+      if (obj.u && typeof obj.u === 'object') {
+        for (var k in obj.u) {
+          if (!BY_ID[k]) continue;
+          var n = Math.floor(+obj.u[k]);
+          if (isFinite(n)) { lv[k] = Math.max(lv[k], clamp(n, 0, BY_ID[k].max)); any = true; }
+        }
+      }
+      if (!reloading) ammo = Math.min(Math.max(ammo, 0), clipMax());
+      last.ammo = -1;
+      if (any) changed();
+      return any;
+    },
+    encode: encode,
+    decode: decode,
+    // --- extras (not in the contract) ---
+    subscribe: function (fn) {
+      if (typeof fn !== 'function') return function () { };
+      listeners.push(fn);
+      return function () { var i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); };
+    },
+    info: function (id) { var u = BY_ID[id]; return u && u.info ? u.info(lv[id]) : ''; },
+    combo: function () { return combo; },
+    _add: addPoints
+  };
+
+  // ---------------------------------------------------------------------------------
+  // boot
+  // ---------------------------------------------------------------------------------
+  try { loadLocal(); } catch (e) { }
+  try {
+    if (typeof document !== 'undefined') {
+      if (document.body) buildHud();
+      else document.addEventListener('DOMContentLoaded', function () { try { buildHud(); } catch (e) { } });
+      window.addEventListener('pagehide', flushNow);
+    }
+  } catch (e) { }
+})();
+
+/* shop.js - arcade shop: hold-to-open button (bottom right) + upgrades panel. Loaded after arcade.js. Everything guarded. */
+var G = window.G = window.G || {};
+(function () {
+  'use strict';
+  if (G.shop) return;
+  var FONT = 'system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+  var HOLD_MS = 1200, SZ = 56, CIRC = 2 * Math.PI * 24;
+  var NS = 'http://www.w3.org/2000/svg';
+  var shop = G.shop = {};
+  var btn = null, arc = null, panel = null, ui = null;
+  var hold = null, holdTimer = null, open = false, lastKey = '', pollT = null;
+
+  function safe(f) { try { return f(); } catch (e) { return undefined; } }
+  function A() { var a = G.arcade; return a && typeof a.active === 'function' && Array.isArray(a.UPGRADES) ? a : null; }
+  function active() { var a = A(); return !!(a && safe(function () { return a.active(); })); }
+  function el(tag, css, text, parent) {
+    var n = document.createElement(tag);
+    if (css) n.style.cssText = css;
+    if (text != null) n.textContent = text;
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+  function fmt(n) { n = Math.floor(+n || 0); try { return n.toLocaleString(); } catch (e) { return String(n); } }
+  function points() { var a = A(); return a && typeof a.points === 'function' ? (+safe(function () { return a.points(); }) || 0) : 0; }
+  function level(id) { var a = A(); return a && typeof a.level === 'function' ? ((+safe(function () { return a.level(id); })) | 0) : 0; }
+
+  // ---------- button ----------
+  function build() {
+    if (btn || !document.body) return;
+    btn = el('div', 'position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));width:' + SZ + 'px;height:' + SZ + 'px;z-index:900;' +
+      'display:none;pointer-events:auto;opacity:.6;border-radius:50%;touch-action:none;-webkit-user-select:none;user-select:none;cursor:pointer;transition:opacity .2s,transform .15s');
+    btn.className = 'tf-ui tf-shop-btn';
+    btn.setAttribute('role', 'button');
+    btn.setAttribute('aria-label', 'Shop: press and hold');
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 56 56'); svg.setAttribute('width', String(SZ)); svg.setAttribute('height', String(SZ));
+    svg.style.cssText = 'display:block;pointer-events:none';
+    var c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', '28'); c.setAttribute('cy', '28'); c.setAttribute('r', '25');
+    c.setAttribute('fill', 'rgba(20,10,50,0.55)'); c.setAttribute('stroke', 'rgba(255,255,255,0.3)'); c.setAttribute('stroke-width', '2.5');
+    var t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', '28'); t.setAttribute('y', '37'); t.setAttribute('text-anchor', 'middle'); t.setAttribute('font-size', '26');
+    t.textContent = '🛒';
+    arc = document.createElementNS(NS, 'circle');
+    arc.setAttribute('cx', '28'); arc.setAttribute('cy', '28'); arc.setAttribute('r', '24');
+    arc.setAttribute('fill', 'none'); arc.setAttribute('stroke', '#ffd428'); arc.setAttribute('stroke-width', '4.5');
+    arc.setAttribute('stroke-linecap', 'round'); arc.setAttribute('transform', 'rotate(-90 28 28)');
+    arc.setAttribute('stroke-dasharray', String(CIRC)); arc.setAttribute('stroke-dashoffset', String(CIRC));
+    svg.appendChild(c); svg.appendChild(t); svg.appendChild(arc); btn.appendChild(svg);
+    document.body.appendChild(btn);
+    btn.addEventListener('pointerdown', function (e) {
+      try { e.preventDefault(); e.stopPropagation(); } catch (er) { }
+      if (open || G.uiOpen) return;
+      holdUp(false);
+      hold = { id: e.pointerId, t0: Date.now() };
+      safe(function () { btn.setPointerCapture(e.pointerId); });
+      btn.style.opacity = '1';
+      holdTimer = setInterval(function () {
+        try {
+          if (!hold) return;
+          var k = Math.min(1, (Date.now() - hold.t0) / HOLD_MS);
+          arc.setAttribute('stroke-dashoffset', String(CIRC * (1 - k)));
+          if (k >= 1) { holdUp(false); openShop(); }
+        } catch (er) { }
+      }, 40);
+    });
+    var up = function (e) { holdUp(e.type === 'pointerup'); };
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointercancel', up);
+    btn.addEventListener('lostpointercapture', function () { holdUp(false); });
+    btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  }
+  function holdUp(released) {
+    var was = hold;
+    hold = null;
+    if (holdTimer) { clearInterval(holdTimer); holdTimer = null; }
+    if (arc) arc.setAttribute('stroke-dashoffset', String(CIRC));
+    if (btn) {
+      btn.style.opacity = '.6';
+      if (released === true && was) { // quick tap: tiny shake hint, does nothing else
+        btn.style.transform = 'translateX(-4px)';
+        setTimeout(function () { if (btn) btn.style.transform = 'translateX(4px)'; }, 70);
+        setTimeout(function () { if (btn) btn.style.transform = ''; }, 140);
+      }
+    }
+  }
+
+  // ---------- panel ----------
+  var BTN = 'font:700 17px ' + FONT + ';color:#1a0a3d;background:#ffd428;border:0;border-radius:10px;padding:10px 16px;cursor:pointer;min-height:44px;touch-action:manipulation';
+  function buildPanel() {
+    var root = el('div', 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:1000;display:none;align-items:center;justify-content:center;background:rgba(6,2,28,0.62);' +
+      '-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);touch-action:pan-y;font-family:' + FONT + ';color:#f3eaff;padding:12px;box-sizing:border-box');
+    root.className = 'tf-ui tf-shop';
+    root.setAttribute('role', 'dialog');
+    var box = el('div', 'position:relative;width:min(820px,100%);max-height:100%;overflow:auto;-webkit-overflow-scrolling:touch;box-sizing:border-box;' +
+      'background:linear-gradient(160deg,rgba(40,16,100,0.96),rgba(14,6,50,0.96));border:1px solid rgba(180,140,255,0.4);border-radius:18px;' +
+      'padding:18px 20px 20px;box-shadow:0 10px 50px rgba(0,0,0,0.6),0 0 40px rgba(140,80,255,0.25);touch-action:pan-y', null, root);
+    var head = el('div', 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px', null, box);
+    var ttl = el('div', 'min-width:0', null, head);
+    el('div', 'font:700 24px ' + FONT + ';color:#ffd428', 'Shop', ttl);
+    var pts = el('div', 'font:700 20px ' + FONT + ';color:#fff', '', ttl);
+    var close = el('button', BTN + ';padding:8px 14px', 'Close', head);
+    close.type = 'button';
+    close.addEventListener('click', function (e) { e.preventDefault(); closeShop(); });
+    var grid = el('div', 'display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px', null, box);
+    root.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+    root.addEventListener('click', function (e) { if (e.target === root) closeShop(); });
+    document.body.appendChild(root);
+    ui = { root: root, pts: pts, grid: grid };
+    return root;
+  }
+  function stateKey() {
+    var a = A(), k = String(Math.floor(points()));
+    if (a) a.UPGRADES.forEach(function (u) { k += ',' + level(u && u.id); });
+    return k;
+  }
+  function render() {
+    if (!ui) return;
+    var a = A(); if (!a) return;
+    var p = points();
+    ui.pts.textContent = '⭐ ' + fmt(p) + ' points';
+    lastKey = stateKey();
+    var top = ui.root.firstChild ? ui.root.firstChild.scrollTop : 0;
+    while (ui.grid.firstChild) ui.grid.removeChild(ui.grid.firstChild);
+    a.UPGRADES.forEach(function (u) {
+      if (!u || typeof u !== 'object') return;
+      var lv = level(u.id), max = Math.max(1, (u.max | 0) || 1), maxed = lv >= max;
+      var cost = maxed ? 0 : Math.max(0, Math.round(+safe(function () { return u.cost(lv); }) || 0));
+      var can = !maxed && p >= cost;
+      var card = el('div', 'background:rgba(255,255,255,0.06);border:1px solid rgba(190,150,255,0.25);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0', null, ui.grid);
+      card.setAttribute('data-id', String(u.id));
+      var row = el('div', 'display:flex;align-items:center;gap:10px', null, card);
+      el('div', 'font-size:34px;line-height:1;flex:0 0 auto', String(u.icon || '⭐'), row);
+      var tx = el('div', 'min-width:0;flex:1', null, row);
+      el('div', 'font:700 18px ' + FONT, String(u.name || u.id), tx);
+      el('div', 'font:14px ' + FONT + ';opacity:.8;margin-top:2px', String(u.desc || ''), tx);
+      var pips = el('div', 'display:flex;flex-wrap:wrap;gap:4px;align-items:center', null, card);
+      var shown = Math.min(max, 12);
+      for (var i = 0; i < shown; i++) {
+        var on = max <= 12 ? i < lv : i < Math.round(lv / max * shown);
+        el('div', 'width:12px;height:12px;border-radius:50%;background:' + (on ? '#ffd428' : 'rgba(255,255,255,0.18)'), null, pips);
+      }
+      el('div', 'font:600 13px ' + FONT + ';opacity:.7;margin-left:4px', 'Lv ' + lv + '/' + max, pips);
+      var buy = el('button', BTN + ';width:100%;min-height:48px;display:flex;justify-content:center;align-items:center;gap:8px', maxed ? 'MAX' : 'Buy · ' + fmt(cost), card);
+      buy.type = 'button';
+      buy.setAttribute('data-buy', String(u.id));
+      if (!can) { buy.disabled = true; buy.style.opacity = maxed ? '.55' : '.4'; buy.style.cursor = 'default'; buy.style.background = maxed ? 'rgba(255,255,255,0.7)' : '#ffd428'; }
+      buy.addEventListener('click', function (e) {
+        e.preventDefault();
+        if (buy.disabled) return;
+        safe(function () { a.buy(u.id); });
+        render();
+      });
+    });
+    if (ui.root.firstChild) ui.root.firstChild.scrollTop = top;
+  }
+  function openShop() {
+    try {
+      if (open || G.uiOpen || !active()) return;
+      if (!ui) buildPanel();
+      holdUp(false);
+      open = true; G.uiOpen = true;
+      ui.root.style.display = 'flex';
+      if (btn) btn.style.display = 'none';
+      render();
+    } catch (e) { open = false; G.uiOpen = false; }
+  }
+  function closeShop() {
+    var was = open;
+    open = false;
+    try { if (ui) ui.root.style.display = 'none'; } catch (e) { }
+    if (was) G.uiOpen = false;
+    refresh();
+  }
+  function refresh() {
+    try {
+      build();
+      if (open && (!G.uiOpen || !active())) { // another panel took over, or mode went back to free
+        var wasOpen = G.uiOpen;
+        open = false;
+        if (ui) ui.root.style.display = 'none';
+        if (wasOpen) G.uiOpen = false;
+      }
+      if (btn) btn.style.display = (active() && !G.uiOpen && !open) ? 'block' : 'none';
+      if (open && stateKey() !== lastKey) render();
+    } catch (e) { }
+  }
+  window.addEventListener('keydown', function (e) {
+    try {
+      if (open && (e.key === 'Escape' || e.code === 'Escape')) { e.preventDefault(); e.stopImmediatePropagation(); closeShop(); }
+    } catch (er) { }
+  }, true);
+
+  shop.open = openShop;
+  shop.close = closeShop;
+  shop.isOpen = function () { return open; };
+  if (document.body) build(); else document.addEventListener('DOMContentLoaded', build);
+  pollT = setInterval(refresh, 250);
+  refresh();
+})();
+
 // cloud.js - GitHub Pages shim: defines window.claude.use('db'|'room') on Firebase, only if window.claude is absent.
 // Config: window.FIREBASE_CONFIG. Test hook: window.__fbLoader(name) -> module for 'app'|'auth'|'firestore'|'database'.
 (function () {
@@ -2624,6 +3360,7 @@ var G = window.G = window.G || {};
       var presRef = rt.ref(rdb, 'rooms/' + name + '/presence/' + uid);
       var evRef = rt.ref(rdb, 'rooms/' + name + '/ev');
       var dc = null, noTown = false;
+      var setRef = rt.ref(rdb, 'rooms/' + name + '/settings/mode'), setCbs = [], lastMode = null;
 
       function writePresence() {
         if (left) return Promise.resolve();
@@ -2670,6 +3407,15 @@ var G = window.G = window.G || {};
           var arr = peers(s);
           peerCbs.slice().forEach(function (f) { safe(function () { f(arr); }); });
         }, function () { }));
+        // room settings (mode): old live rules deny read/write here; errors are swallowed and the local mode is kept
+        safe(function () {
+          unsubs.push(rt.onValue(setRef, function (s) {
+            var v = s.val();
+            if (typeof v !== 'string' || !/^(free|arcade)$/.test(v)) return; // null/junk: never revert anything
+            lastMode = v;
+            setCbs.slice().forEach(function (f) { safe(function () { f('mode', v); }); });
+          }, function () { }));
+        });
         return writePresence();
       }).catch(function () { });
 
@@ -2703,6 +3449,15 @@ var G = window.G = window.G || {};
           ready.then(writePresence).catch(function () { });
         },
         onPeers: function (fn) { if (typeof fn === 'function') peerCbs.push(fn); },
+        setSetting: function (key, v) {
+          if (left || key !== 'mode' || typeof v !== 'string' || !/^(free|arcade)$/.test(v)) return;
+          safe(function () { ready.then(function () { return tmo(rt.set(setRef, v)); }).catch(function () { }); });
+        },
+        onSetting: function (fn) {
+          if (typeof fn !== 'function') return;
+          setCbs.push(fn);
+          if (lastMode) Promise.resolve().then(function () { safe(function () { fn('mode', lastMode); }); });
+        },
         leave: function () {
           if (left) return;
           left = true;
@@ -2721,6 +3476,8 @@ var G = window.G = window.G || {};
       on: function (a, b) { return d().on(a, b); },
       presence: function (a) { return d().presence(a); },
       onPeers: function (a) { return d().onPeers(a); },
+      setSetting: function (a, b) { return d().setSetting(a, b); },
+      onSetting: function (a) { return d().onSetting(a); },
       leave: function () { if (def) def.leave(); },
       join: function (n) { return makeRoom(n); }
     };
@@ -2853,7 +3610,7 @@ var G = window.G = window.G || {};
   ses.firstPlayed = started;
 
   function loadState(name) {
-    var id = idOf(name), st = { id: id, name: name, base: empty(), delta: empty(), dirty: false, dirtyCloud: false };
+    var id = idOf(name), st = { id: id, name: name, base: empty(), delta: empty(), dirty: false, dirtyCloud: false, arcadeLoaded: false };
     try {
       var raw = lsGet('tf_stats_' + id);
       if (raw) {
@@ -2934,12 +3691,22 @@ var G = window.G = window.G || {};
       if (!db) throw new Error('nodb');
       var ref = db.collection('players').doc(st.id);
       return tmo(ref.get()).then(function (s) {
-        var remote = (s && s.exists) ? fromDoc((s.data() || {}).total) : empty();
-        if (!wasDirty && !hasAny(snap)) { st.base = remote; return; }
+        var rd = (s && s.exists) ? (s.data() || {}) : {};
+        var remote = (s && s.exists) ? fromDoc(rd.total) : empty();
+        loadArcade(st, rd.arcade);
+        var arcDirty = st.arcadeDirty; st.arcadeDirty = false;
+        if (!wasDirty && !hasAny(snap) && !arcDirty) { st.base = remote; return; }
         var merged = trimmed(merge(remote, snap));
-        return tmo(ref.set({ name: st.name, updatedAt: nowMs(), total: toDoc(merged) })).then(function () {
-          st.base = merged;
-          st.delta = subtract(st.delta, snap);
+        var doc = { name: st.name, updatedAt: nowMs(), total: toDoc(merged) };
+        var enc = noArcade ? '' : arcadeEnc();
+        if (enc) doc.arcade = enc;
+        else if (typeof rd.arcade === 'string' && arcOk(rd.arcade) && !noArcade) doc.arcade = rd.arcade; // keep what the cloud has
+        var done = function () { st.base = merged; st.delta = subtract(st.delta, snap); };
+        return tmo(ref.set(doc)).then(done, function (err) {
+          // old rules reject the unknown `arcade` key: retry once without it and stop sending it this session
+          if (!('arcade' in doc)) throw err;
+          var d2 = { name: doc.name, updatedAt: doc.updatedAt, total: doc.total };
+          return tmo(ref.set(d2)).then(function () { noArcade = true; done(); });
         });
       });
     }).then(function () {
@@ -2955,6 +3722,45 @@ var G = window.G = window.G || {};
       void ok;
     });
   }
+  // ---------- arcade state (optional `arcade` string on the player doc) ----------
+  var noArcade = false;
+  function arcOk(x) { return typeof x === 'string' && x.length <= 200 && /^[a-z0-9,]*$/.test(x); }
+  function AR() { var a = G.arcade; return a && typeof a.getState === 'function' ? a : null; }
+  function arcadeEnc() {
+    try { var a = AR(); if (!a || typeof a.encode !== 'function') return ''; var e = a.encode(); return arcOk(e) ? e : ''; } catch (e) { return ''; }
+  }
+  function loadArcade(st, str) {
+    if (st.arcadeLoaded) return;
+    st.arcadeLoaded = true;
+    try {
+      var a = AR();
+      if (!a || !arcOk(str) || !str || typeof a.decode !== 'function' || typeof a.setState !== 'function') return;
+      var d = a.decode(str);
+      if (d) a.setState(d);
+    } catch (e) { }
+  }
+  var arcTimer = null;
+  function arcChanged() {
+    safe(function () {
+      if (!cur) return;
+      cur.dirtyCloud = true; cur.arcadeDirty = true; cur.dirty = true;
+      if (arcTimer) return;
+      arcTimer = setTimeout(function () { arcTimer = null; safe(function () { if (cur && cur.dirtyCloud) sync(cur); }); }, 800);
+    });
+  }
+  var arcHooked = null;
+  function hookArcade() {
+    safe(function () {
+      var a = G.arcade;
+      if (!a || (arcHooked && a.onChange === arcHooked)) return;
+      var prev = typeof a.onChange === 'function' ? a.onChange : null;
+      var f = function () { if (prev) safe(function () { prev.apply(a, arguments); }); arcChanged(); };
+      a.onChange = arcHooked = f;
+    });
+  }
+  hookArcade();
+  setTimeout(hookArcade, 300); setTimeout(hookArcade, 2000);
+
   function hasAny(a) {
     var i;
     for (i = 0; i < COUNT.length; i++) if (a[COUNT[i]]) return true;
@@ -3031,6 +3837,20 @@ var G = window.G = window.G || {};
       return orig.apply(this, args);
     };
   }
+  // arcade hits score at burst time (no homing sparks): count them from hitAt's result
+  if (G.targets && typeof G.targets.hitAt === 'function' && !G.targets.hitAt._stats) {
+    var origHitAt = G.targets.hitAt;
+    G.targets.hitAt = function () {
+      var r = origHitAt.apply(this, arguments);
+      try {
+        if (!G._remote && G.arcade && G.arcade.active && G.arcade.active() && r && r.n > 0) {
+          for (var i = 0; i < r.n && i < 50; i++) onArrive();
+        }
+      } catch (e) { }
+      return r;
+    };
+    G.targets.hitAt._stats = true;
+  }
   if (G.fx) {
     wrap(G.fx, 'launch', function () { if (!G._remote) addC('fireworksLaunched', 1); });
     wrap(G.fx, 'explodeAt', function () { if (!G._remote) addC('bursts', 1); });
@@ -3077,9 +3897,11 @@ var G = window.G = window.G || {};
       addBest('fastestMash', keyTimes.length);
     } catch (er) { }
   }
+  function inUi(t) { try { return !!(t && t.closest && t.closest('.tf-ui')); } catch (e) { return false; } }
   function onDown(e) {
     try {
       if (G.uiOpen) return;
+      if (inUi(e.target)) return;
       activity();
       ptrs[e.pointerId] = { x: e.clientX, y: e.clientY, len: 0 };
       addC('taps', 1);
@@ -3246,6 +4068,18 @@ var G = window.G = window.G || {};
     var roomBtn = el('button', BTN, 'Join', roomRow); roomBtn.type = 'button';
     var roomStatus = el('div', 'font:15px ' + FONT + ';color:#cbb8ff;margin:0 0 12px 74px;min-height:20px', '', box);
 
+    var modeRow = el('div', 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px', null, box);
+    el('div', 'font:600 16px ' + FONT + ';width:64px;opacity:.85', 'Mode', modeRow);
+    var modeBtns = [['free', 'Free play'], ['arcade', 'Arcade']].map(function (m) {
+      var b = el('button', 'font:700 17px ' + FONT + ';border:0;border-radius:10px;padding:10px 18px;min-height:44px;cursor:pointer;touch-action:manipulation;flex:1 1 110px;max-width:200px', m[1], modeRow);
+      b.type = 'button'; b.setAttribute('data-mode', m[0]);
+      b.addEventListener('click', function (e) {
+        e.preventDefault();
+        try { if (G.arcade && typeof G.arcade.setMode === 'function') G.arcade.setMode(m[0]); } catch (er) { }
+        renderMode();
+      });
+      return b;
+    });
     var grid = el('div', 'display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin-bottom:14px', null, box);
     var secS = el('div', 'background:rgba(255,255,255,0.05);border-radius:12px;padding:10px 12px', null, grid);
     el('div', 'font:700 18px ' + FONT + ';color:#ffd428;margin-bottom:6px', 'This session', secS);
@@ -3294,6 +4128,7 @@ var G = window.G = window.G || {};
     });
     showTab(0);
     document.body.appendChild(root);
+    modeUi = modeBtns;
     refs = { root: root, nameIn: nameIn, roomIn: roomIn, roomStatus: roomStatus, tabS: tabS, tabT: tabT, board: board, sync: sync, nameMsg: nameMsg };
     return root;
   }
@@ -3456,8 +4291,22 @@ var G = window.G = window.G || {};
     refs.roomStatus.textContent = s;
     refs.sync.textContent = 'Sync: ' + syncStatus;
   }
+  var modeUi = null;
+  function renderMode() {
+    if (!modeUi) return;
+    var a = G.arcade, ok = !!(a && typeof a.setMode === 'function'), m = 'free';
+    try { if (ok && typeof a.mode === 'function') m = a.mode(); } catch (e) { }
+    modeUi.forEach(function (b) {
+      var on = b.getAttribute('data-mode') === m;
+      b.style.background = on ? '#ffd428' : 'rgba(255,255,255,0.12)';
+      b.style.color = on ? '#1a0a3d' : '#f3eaff';
+      b.style.opacity = ok ? '1' : '.4';
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
   function renderAll() {
     if (!refs) return;
+    renderMode();
     var s = stats.snapshot();
     fillTable(refs.tabS, s.session, false);
     fillTable(refs.tabT, s.total, true);
@@ -3570,6 +4419,28 @@ var G = window.G = window.G || {};
       if (!G.towns || typeof G.towns.getSelfStyle !== 'function' || typeof G.towns.encode !== 'function') return '';
       return validTown(G.towns.encode(G.towns.getSelfStyle()));
     }) || '';
+  }
+  // room mode sync: remote value -> G.arcade.setMode(v,true); local change -> setSetting (old rules: write swallowed in cloud.js)
+  function applyMode(v) {
+    safe(function () {
+      var a = G.arcade;
+      if ((v !== 'free' && v !== 'arcade') || !a || typeof a.setMode !== 'function') return;
+      if (typeof a.mode === 'function' && a.mode() === v) return;
+      a.setMode(v, true);
+    });
+  }
+  var modeHooked = null;
+  function hookArcade() {
+    safe(function () {
+      var a = G.arcade;
+      if (!a || (modeHooked && a.onModeChange === modeHooked)) return;
+      var prev = typeof a.onModeChange === 'function' ? a.onModeChange : null;
+      var f = function (m) {
+        if (prev) safe(function () { prev.apply(a, arguments); });
+        if (sub && started && typeof sub.setSetting === 'function') safe(function () { sub.setSetting('mode', m); });
+      };
+      a.onModeChange = modeHooked = f;
+    });
   }
   var hooked = null;
   function hookTowns() {
@@ -3714,6 +4585,8 @@ var G = window.G = window.G || {};
     safe(function () { r.on('tr', function (d, f) { if (my === gen) onTr(d, f); }); });
     safe(function () { r.on('bu', function (d, f) { if (my === gen) onBu(d, f); }); });
     safe(function () { if (r.onPeers) r.onPeers(function (a) { if (my === gen) onPeers(a); }); });
+    safe(function () { if (r.onSetting) r.onSetting(function (k, v) { if (my === gen && k === 'mode') applyMode(v); }); });
+    hookArcade();
     sendPresence();
   }
 
@@ -3839,7 +4712,8 @@ var G = window.G = window.G || {};
   setTowns();
   // towns.js may load after/before us; retry once shortly so the self town gets name/hue
   hookTowns();
-  setTimeout(function () { hookTowns(); setTowns(); if (sub) sendPresence(); }, 300);
+  hookArcade();
+  setTimeout(function () { hookArcade(); hookTowns(); setTowns(); if (sub) sendPresence(); }, 300);
   start();
   // name may change later (stats loads after / user edits): refresh presence lazily
   setInterval(function () {
