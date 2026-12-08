@@ -2639,7 +2639,7 @@ var G = window.G = window.G || {};
   var pts = 0, total = 0, lv = {};
   UPGRADES.forEach(function (u) { lv[u.id] = 0; });
   var ammo = BASE_CLIP, reloading = false, reloadTimer = 0, shots = 0;
-  var combo = 0, comboEnd = 0, comboTimer = 0;
+  var combo = 0, comboEnd = 0, comboTimer = 0, lastScoreAt = 0;
   var dirtyTimer = 0, listeners = [];
 
   function rnd(a, b) { return G.rand ? G.rand(a, b) : a + Math.random() * (b - a); }
@@ -2882,7 +2882,7 @@ var G = window.G = window.G || {};
     if (probe && probe.n > 0) {
       var now = Date.now();
       if (!vol.scored) {
-        vol.scored = true;
+        vol.scored = true; lastScoreAt = now;
         combo = (combo > 0 && now <= comboEnd) ? Math.min(capFor(lv.cap), combo + 1) : 1;
         comboEnd = now + windowFor(lv.combo) * 1000;
         clearTimeout(comboTimer);
@@ -2890,14 +2890,14 @@ var G = window.G = window.G || {};
         vol.x = combo;
         showCombo();
       } else {
-        comboEnd = Math.max(comboEnd, now + windowFor(lv.combo) * 1000);
+        comboEnd = Math.max(comboEnd, now + windowFor(lv.combo) * 1000); lastScoreAt = now;
       }
       var res = G.targets.hitAt(bx, by, R, { body: BODY, mult: vol.x * bonusMul(), combo: vol.x });
       if (res && res.pts) addPoints(res.pts);
     }
     settle(vol);
   }
-  function settle(vol) { if (vol.left <= 0 && !vol.scored && mode === 'arcade') resetCombo(); }
+  function settle(vol) { if (vol.left <= 0 && !vol.scored && mode === 'arcade' && !(lastScoreAt >= (vol.t0 || 0))) resetCombo(); }
 
   // ---------------------------------------------------------------------------------
   // firing
@@ -2928,7 +2928,7 @@ var G = window.G = window.G || {};
     return (lv.multi > 0 && shots % m[0] === 0) ? m[1] : 1;
   }
   function fireVolley(tx, ty, scatter, randomSky) {
-    var n = volleyCount(), vol = { left: n, scored: false, x: 1 }, hue, i;
+    var n = volleyCount(), vol = { left: n, scored: false, x: 1, t0: Date.now() }, hue, i;
     hue = launchOne(tx, ty, vol);
     var R = (G.fx && G.fx.burstRadius) ? G.fx.burstRadius('peony', sizeMul()) : 80;
     for (i = 1; i < n; i++) {
@@ -2984,7 +2984,7 @@ var G = window.G = window.G || {};
       if (open.indexOf(kind) < 0) kind = open[Math.floor(Math.random() * open.length)];
       if (!useShot()) { G.fx.explodeAt(x, y, hue, kind); return; }   // no ammo: cosmetic burst, no scoring
       G.fx.explodeAt(x, y, hue, kind, { sizeMul: sizeMul() });
-      onBurst(x, y, kind, { left: 1, scored: false, x: 1 });
+      onBurst(x, y, kind, { left: 1, scored: false, x: 1, t0: Date.now() });
     },
     // --- clip ---
     reload: function () { return reload(true); },
