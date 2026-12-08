@@ -6,6 +6,11 @@
 <meta name="theme-color" content="#080428">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fireworks">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
 <title>Toddler Fireworks</title>
 <style>
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden;
@@ -3197,7 +3202,7 @@ var G = window.G = window.G || {};
   'use strict';
   if (G.shop) return;
   var FONT = 'system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
-  var HOLD_MS = 1200, SZ = 56, CIRC = 2 * Math.PI * 24;
+  var HOLD_MS = 1200, SZ = 44, CIRC = 2 * Math.PI * 24;
   var NS = 'http://www.w3.org/2000/svg';
   var shop = G.shop = {};
   var btn = null, arc = null, panel = null, ui = null;
@@ -3220,11 +3225,11 @@ var G = window.G = window.G || {};
   // ---------- button ----------
   function build() {
     if (btn || !document.body) return;
-    btn = el('div', 'position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));width:' + SZ + 'px;height:' + SZ + 'px;z-index:900;' +
-      'display:none;pointer-events:auto;opacity:.6;border-radius:50%;touch-action:none;-webkit-user-select:none;user-select:none;cursor:pointer;transition:opacity .2s,transform .15s');
+    btn = el('div', 'position:fixed;left:calc(max(8px,env(safe-area-inset-left)) + 52px);top:max(8px,env(safe-area-inset-top));width:' + SZ + 'px;height:' + SZ + 'px;z-index:900;' +
+      'display:none;pointer-events:auto;opacity:.8;border-radius:50%;touch-action:none;-webkit-user-select:none;user-select:none;cursor:pointer;transition:opacity .2s,transform .15s');
     btn.className = 'tf-ui tf-shop-btn';
     btn.setAttribute('role', 'button');
-    btn.setAttribute('aria-label', 'Shop: press and hold');
+    btn.setAttribute('aria-label', 'Shop');
     var svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', '0 0 56 56'); svg.setAttribute('width', String(SZ)); svg.setAttribute('height', String(SZ));
     svg.style.cssText = 'display:block;pointer-events:none';
@@ -3241,26 +3246,13 @@ var G = window.G = window.G || {};
     arc.setAttribute('stroke-dasharray', String(CIRC)); arc.setAttribute('stroke-dashoffset', String(CIRC));
     svg.appendChild(c); svg.appendChild(t); svg.appendChild(arc); btn.appendChild(svg);
     document.body.appendChild(btn);
-    btn.addEventListener('pointerdown', function (e) {
+    // one tap/click opens the shop
+    btn.addEventListener('pointerdown', function (e) { try { e.preventDefault(); e.stopPropagation(); } catch (er) { } });
+    btn.addEventListener('click', function (e) {
       try { e.preventDefault(); e.stopPropagation(); } catch (er) { }
       if (open || G.uiOpen) return;
-      holdUp(false);
-      hold = { id: e.pointerId, t0: Date.now() };
-      safe(function () { btn.setPointerCapture(e.pointerId); });
-      btn.style.opacity = '1';
-      holdTimer = setInterval(function () {
-        try {
-          if (!hold) return;
-          var k = Math.min(1, (Date.now() - hold.t0) / HOLD_MS);
-          arc.setAttribute('stroke-dashoffset', String(CIRC * (1 - k)));
-          if (k >= 1) { holdUp(false); openShop(); }
-        } catch (er) { }
-      }, 40);
+      openShop();
     });
-    var up = function (e) { holdUp(e.type === 'pointerup'); };
-    btn.addEventListener('pointerup', up);
-    btn.addEventListener('pointercancel', up);
-    btn.addEventListener('lostpointercapture', function () { holdUp(false); });
     btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   }
   function holdUp(released) {
@@ -3269,7 +3261,7 @@ var G = window.G = window.G || {};
     if (holdTimer) { clearInterval(holdTimer); holdTimer = null; }
     if (arc) arc.setAttribute('stroke-dashoffset', String(CIRC));
     if (btn) {
-      btn.style.opacity = '.6';
+      btn.style.opacity = '.8';
       if (released === true && was) { // quick tap: tiny shake hint, does nothing else
         btn.style.transform = 'translateX(-4px)';
         setTimeout(function () { if (btn) btn.style.transform = 'translateX(4px)'; }, 70);
@@ -4104,9 +4096,10 @@ var G = window.G = window.G || {};
       if (!document.body) return;
       ring = document.createElement('div');
       ring.setAttribute('role', 'button');
-      ring.setAttribute('aria-label', 'Parent settings: press and hold');
+      ring.className = 'tf-ui tf-home-btn';
+      ring.setAttribute('aria-label', 'Settings, stats and town');
       ring.style.cssText = 'position:fixed;left:max(8px,env(safe-area-inset-left));top:max(8px,env(safe-area-inset-top));width:44px;height:44px;z-index:900;' +
-        'pointer-events:auto;opacity:.5;border-radius:50%;touch-action:none;-webkit-user-select:none;user-select:none;cursor:pointer;' +
+        'pointer-events:auto;opacity:.75;border-radius:50%;touch-action:none;-webkit-user-select:none;user-select:none;cursor:pointer;' +
         'transition:opacity .2s,transform .15s';
       var NS = 'http://www.w3.org/2000/svg';
       var svg = document.createElementNS(NS, 'svg');
@@ -4126,11 +4119,16 @@ var G = window.G = window.G || {};
       ringArc.setAttribute('stroke-dasharray', String(CIRC)); ringArc.setAttribute('stroke-dashoffset', String(CIRC));
       svg.appendChild(c); svg.appendChild(ic); svg.appendChild(ringArc); ring.appendChild(svg);
       document.body.appendChild(ring);
+      // one tap/click opens the panel
+      ring.addEventListener('pointerdown', function (e) { try { e.preventDefault(); e.stopPropagation(); } catch (er) { } });
+      ring.addEventListener('click', function (e) { try { e.preventDefault(); e.stopPropagation(); } catch (er) { } if (!G.uiOpen) openPanel(); });
+      ring.addEventListener('contextmenu', function (e) { e.preventDefault(); });
       if (G.uiOpen) ring.style.display = 'none';
     } catch (e) { ring = null; }
   }
   function inCorner(e) { return e.clientX >= 0 && e.clientY >= 0 && e.clientX < 60 && e.clientY < 60; }
   function cornerDown(e) {
+    return;   // the home button is now a normal one-tap button (see ensureRing)
     if (!inCorner(e)) return;
     cornerUp();
     hold = { id: e.pointerId, t0: nowMs() };
@@ -4152,7 +4150,7 @@ var G = window.G = window.G || {};
     if (holdTimer) { clearInterval(holdTimer); holdTimer = null; }
     if (ringArc) ringArc.setAttribute('stroke-dashoffset', String(CIRC));
     if (ring) {
-      ring.style.opacity = '.5';
+      ring.style.opacity = '.75';
       if (released === true && was && ring.style.display !== 'none') { // quick tap: tiny shake hint
         ring.style.transform = 'translateX(4px)';
         setTimeout(function () { if (ring) ring.style.transform = 'translateX(-4px)'; }, 70);
@@ -4162,6 +4160,14 @@ var G = window.G = window.G || {};
   }
   function showRing(v) { ensureRing(); if (ring) ring.style.display = v ? 'block' : 'none'; }
   if (document.body) ensureRing(); else document.addEventListener('DOMContentLoaded', ensureRing);
+
+  // ---------- install as an app (PWA) ----------
+  var deferredInstall = null, installRefresh = null;
+  function isStandalone() {
+    try { return !!((window.matchMedia && (matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches)) || navigator.standalone); } catch (e) { return false; }
+  }
+  window.addEventListener('beforeinstallprompt', function (e) { try { e.preventDefault(); } catch (er) { } deferredInstall = e; if (installRefresh) installRefresh(); });
+  window.addEventListener('appinstalled', function () { deferredInstall = null; if (installRefresh) installRefresh(); });
 
   var panel = null, refs = null, refreshTimer = null;
   function el(tag, css, text, parent) {
@@ -4202,6 +4208,36 @@ var G = window.G = window.G || {};
     roomIn.type = 'text'; roomIn.maxLength = 20; roomIn.setAttribute('autocomplete', 'off'); roomIn.setAttribute('spellcheck', 'false');
     var roomBtn = el('button', BTN, 'Join', roomRow); roomBtn.type = 'button';
     var roomStatus = el('div', 'font:15px ' + FONT + ';color:#cbb8ff;margin:0 0 12px 74px;min-height:20px', '', box);
+
+    var instRow = el('div', 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px', null, box);
+    el('div', 'font:600 16px ' + FONT + ';width:64px;opacity:.85', 'App', instRow);
+    var instBtn = el('button', BTN, '\uD83D\uDCF2 Install on your phone', instRow); instBtn.type = 'button';
+    var instHelp = el('div', 'font:15px/21px ' + FONT + ';color:#cbb8ff;margin:0 0 12px 74px;display:none', '', box);
+    function refreshInstall() {
+      var done = isStandalone();
+      instRow.style.display = done ? 'none' : 'flex';
+      if (done) instHelp.style.display = 'none';
+    }
+    instBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (deferredInstall) {
+        try {
+          var d = deferredInstall; deferredInstall = null;
+          d.prompt();
+          if (d.userChoice && d.userChoice.then) d.userChoice.then(function () { refreshInstall(); });
+        } catch (er) { }
+        return;
+      }
+      var ua = (navigator.userAgent || '') + ' ' + (navigator.platform || '');
+      var ios = /iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(ua) && navigator.maxTouchPoints > 1);
+      var android = /Android/i.test(ua);
+      instHelp.textContent = ios ? 'On iPhone/iPad: tap the Share button in Safari, then "Add to Home Screen". It then opens full screen like an app.'
+        : android ? 'On Android: open the browser menu (the three dots) and choose "Install app" or "Add to Home screen".'
+        : 'On a computer: click the install icon at the right end of the address bar, or open the browser menu and choose "Install Toddler Fireworks".';
+      instHelp.style.display = 'block';
+    });
+    installRefresh = refreshInstall;
+    refreshInstall();
 
     var modeRow = el('div', 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px', null, box);
     el('div', 'font:600 16px ' + FONT + ';width:64px;opacity:.85', 'Mode', modeRow);
@@ -4990,6 +5026,9 @@ var G = window.G = window.G || {};
   }, 2000);
 })();
 
+</script>
+<script>
+try { if ("serviceWorker" in navigator && /^https?:/.test(location.protocol)) navigator.serviceWorker.register("sw.js").catch(function () { }); } catch (e) { }
 </script>
 </body>
 </html>
